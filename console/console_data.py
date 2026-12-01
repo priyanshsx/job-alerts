@@ -3,7 +3,8 @@
 
 # File: console/console_data.py
 # Purpose: everything the console reads and writes. Pages never write SQL themselves.
-#          Only the clients in config/console.yaml are ever queried: no other client can show up.
+#          Only the current workspace's clients (config/console.yaml) are ever queried: no other client
+#          can show up. The API picks the workspace per request with use().
 #          Stages are worked out, never stored:
 #            Raw leads   no email yet (the enrich crawler keeps trying)
 #            Enrichment  an email was found (verified or not)
@@ -17,34 +18,68 @@
 import json
 import re
 import sqlite3
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import yaml
-from job_alerts.core.db import ROOT, get_conn
+from job_alerts.core.db import ROOT, DBError, get_conn, get_suggester_conn
 from job_alerts.costs import _fx, _llm_to_inr
-from job_alerts.hiring_leads import _suggester_db
 #--------------------------------------------------------------#
 
 # Global variables
-STAGES = ["Raw leads", "Enrichment", "Sent", "Follow-up", "Replied"]
+STAGES = ["Raw Lead", "Enriched Lead", "Sent", "Follow-up", "Replied"]
+STAGE_COLUMNS = {"Raw Lead": "Raw Leads", "Enriched Lead": "Enriched Leads"}   # board headings (plural)
 STAGE_RULES = {
-    "Raw leads": "Add a contact, then run enrichment.",
-    "Enrichment": "Email found. Ready for the first email.",
+    "Raw Lead": "No email yet. Add a contact, then run enrichment.",
+    "Enriched Lead": "Email found and a draft ready to send.",
     "Sent": "First email sent. Follow-up 1 is due {first} days later.",
     "Follow-up": "Due follow-ups first. Leads that had all 3 emails wait at the end for a check-in.",
     "Replied": "They wrote back.",
 }
 EVENTS = {"sent": "First email sent", "follow_up": "Follow-up sent", "replied": "Reply logged",
           "not_fit": "Marked not a fit", "reopened": "Reopened", "contact": "Contact added",
-          "enriched": "Enrichment run"}
+          "enriched": "Enrichment"}
 SHEET_STATUS_SENT = {"contacted", "sent"}
 SHEET_STATUS_REPLIED = {"replied", "conversation", "meeting", "meeting booked"}
 SHEET_STATUS_NOT_FIT = {"not a fit", "not fit", "rejected", "skip"}
 #--------------------------------------------------------------#
 
+# Which workspace this request is for. The API sets it per request (use()), the worker per job;
+# the Streamlit console keeps the default one.
+_WORKSPACE: ContextVar[str | None] = ContextVar("workspace", default=None)
+
 @lru_cache(maxsize=1)
-def cfg() -> dict:
+def _file() -> dict:
     return yaml.safe_load((ROOT / "config" / "console.yaml").read_text())
+
+def workspace_names() -> list[str]:
+    raw = _file()
+    if "workspaces" not in raw:                          # the old one-workspace file
+        return [raw.get("brand", "Workspace")]
+    return list(raw["workspaces"])
+
+def use(name: str) -> None:
+    if name not in workspace_names():
+        raise KeyError(f"No workspace '{name}' in config/console.yaml")
+    _WORKSPACE.set(name)
+
+def current() -> str:
+    return _WORKSPACE.get() or _file().get("default_workspace") or workspace_names()[0]
+
+@lru_cache(maxsize=16)
+def _merged(name: str) -> dict:
+    raw = _file()
+    if "workspaces" not in raw:
+        return raw
+    shared, ws = raw.get("shared") or {}, raw["workspaces"][name] or {}
+    out = {**shared, **ws, "brand": ws.get("brand", name), "workspace": name}
+    out["credits"] = {**(shared.get("credits") or {}), **(ws.get("credits") or {})}
+    out.setdefault("channels", ["Email"])
+    return out
+
+def cfg() -> dict:
+    """console.yaml as the current workspace sees it: shared settings with its own on top."""
+    return _merged(current())
 
 def _conn() -> sqlite3.Connection:
     return get_conn()
@@ -121,11 +156,15 @@ def leads() -> list[dict]:
     conn.close()
 
     days = schedule()
+    names = client_names()
+    auto_clients = {n for n in names.values() if auto_send(n)}
     for lead in rows:
         o = outreach.get(lead["id"]) or {}
         ev = events.get(lead["id"], [])
         lead["events"] = ev
         lead["outreach"] = o
+        lead["auto_send"] = names.get(lead["client_id"]) in auto_clients
+        lead["outreach_state"] = o.get("status")
         lead["market"] = market_of(lead["country"])
         lead.update(_stage(lead, o, ev, days))
         signal = ts(lead["latest_signal_at"]) or ts(lead["created_at"])
@@ -137,6 +176,34 @@ def schedule() -> dict:
     f = cfg().get("follow_ups") or {}
     return {"first": int(f.get("first_after_days", 7)), "second": int(f.get("second_after_days", 5)),
             "check_in": int(f.get("check_in_after_days", 25))}
+
+# Workspaces whose leads come from a list: enrichment only reads the website (job_alerts/website_emails.py)
+def website_mode() -> bool:
+    return _website_mode_for(current())
+
+@lru_cache(maxsize=16)
+def _website_mode_for(_workspace: str) -> bool:
+    from job_alerts import website_emails
+    from job_alerts.core.config import load_config
+    return any(website_emails.is_on(load_config(c)) for c in cfg()["clients"])
+
+AUTO_FOLLOW_UP_DAYS = 6                                   # about 4 working days (outreach.follow_up_after_days)
+
+# Clients whose emails the engine sends by itself (job_alerts/outreach.py, e.g. Bacon): an outreach
+# section with a sender_name, mode auto, not switched off. You write, edit and approve on the lead.
+def auto_send(client: str) -> dict | None:
+    return _auto_send_for(client)
+
+@lru_cache(maxsize=32)
+def _auto_send_for(client: str) -> dict | None:
+    from job_alerts.core.config import load_config
+    from job_alerts.outreach import _settings
+    raw = getattr(load_config(client), "outreach", None) or {}
+    s = _settings(load_config(client))
+    if not raw.get("sender_name") or s.get("enabled", True) is False or s.get("mode") != "auto":
+        return None
+    return {"sender": s["sender_name"], "daily_limit": s["daily_limit"], "send_hours": s["send_hours"],
+            "follow_up_after_days": s["follow_up_after_days"], "send_to_risky": bool(s.get("send_to_risky"))}
 
 def _day(text) -> str | None:
     dt = ts(text)
@@ -174,6 +241,7 @@ def _stage(lead: dict, o: dict, ev: list[dict], days: dict) -> dict:
     first = min(filter(None, firsts), default=None)
     follows = sorted(filter(None, follows))
     has_email = bool(lead["contact_email"] or lead["extra_email"])
+    auto = bool(o.get("message_id"))                     # sent by the automatic sender (it sends follow-up 1 too)
     out = {"first_email_on": first, "follow_ups_on": follows, "replied_on": max(filter(None, replies), default=None),
            "next_label": None, "next_due": None, "follow_up_due": False, "sent_at": first, "replied_at": None,
            "emails_sent": (1 if first else 0) + len(follows), "order": 9}
@@ -183,9 +251,15 @@ def _stage(lead: dict, o: dict, ev: list[dict], days: dict) -> dict:
     if replies:
         return {**out, "stage": "Replied"}
     if not first:
-        return {**out, "stage": "Enrichment" if has_email else "Raw leads"}
+        return {**out, "stage": "Enriched Lead" if has_email else "Raw Lead"}
     last = follows[-1] if follows else first
-    if len(follows) == 0:
+    if auto and o.get("status") == "sent" and not follows:   # the sender follows up by itself: nothing to do
+        due_on = (date.fromisoformat(first) + timedelta(days=AUTO_FOLLOW_UP_DAYS)).isoformat()
+        out.update(next_label="Auto follow-up", next_due=due_on, follow_up_due=False)
+        return {**out, "stage": "Sent", "order": 0}
+    if auto and follows:                                  # after the automatic follow-up: your check-in
+        label, gap = "Check-in", days["check_in"]
+    elif len(follows) == 0:
         label, gap = "Follow-up 1", days["first"]
     elif len(follows) == 1:
         label, gap = "Follow-up 2", days["second"]
@@ -218,13 +292,19 @@ def lead_detail(lead_id: int) -> dict | None:
         crawl = conn.execute("SELECT * FROM site_crawls WHERE domain = ?", (lead["domain"],)).fetchone()
         if crawl:
             lead["crawl"] = dict(crawl)
-            try:
-                lead["crawl"]["people"] = json.loads(crawl["people"] or "[]")
-            except ValueError:
-                lead["crawl"]["people"] = []
+            for key, empty in (("people", "[]"), ("socials", "{}")):
+                try:
+                    lead["crawl"][key] = json.loads(lead["crawl"].get(key) or empty)
+                except ValueError:
+                    lead["crawl"][key] = json.loads(empty)
         lead["site_emails"] = [dict(r) for r in conn.execute(
             "SELECT email, name, is_generic, source_url FROM site_emails WHERE domain = ? ORDER BY is_generic, email",
             (lead["domain"],))]
+    try:
+        lead["meta"] = json.loads(lead.get("lead_meta") or "{}")
+    except ValueError:
+        lead["meta"] = {}
+    lead["auto_settings"] = auto_send(client_names().get(lead["client_id"], ""))
     lead["sheet"] = sheet_cells("Lead ID", lead_id, conn)
     lead["research"], lead["research_run"] = research(lead_id, conn)
     conn.close()
@@ -239,7 +319,8 @@ def research(lead_id: int, conn) -> tuple[list[dict], dict | None]:
                WHERE n.lead_id = ? AND n.client_id IN """ + _in(client_ids()) + """
                ORDER BY n.points DESC, p.published_at DESC""", (lead_id,))]
         run = conn.execute("SELECT * FROM research_runs WHERE lead_id = ?", (lead_id,)).fetchone()
-    except sqlite3.OperationalError:                       # migration 018 not run yet
+    except DBError:                       # migration 018 not run yet
+        conn.rollback()
         return [], None
     labels = event_labels()
     seen, out = set(), []
@@ -251,8 +332,11 @@ def research(lead_id: int, conn) -> tuple[list[dict], dict | None]:
         out.append(n)
     return out[:research_shown()], (dict(run) if run else None)
 
-@lru_cache(maxsize=1)
 def _research_cfg() -> dict:
+    return _research_cfg_for(current())
+
+@lru_cache(maxsize=16)
+def _research_cfg_for(_workspace: str) -> dict:
     from job_alerts.core.config import load_config
     merged = {"events": {}, "notes_shown": 5}
     for client in cfg()["clients"]:
@@ -297,9 +381,12 @@ def undo_event(event_id: int) -> None:
     conn.close()
 #--------------------------------------------------------------#
 
+HANDLE_FIELDS = ("contact_x", "contact_telegram", "contact_discord", "company_x")
+
 # The contact the team typed (from LinkedIn). Same rules the sheet used: a new name clears the old
 # email so the crawler finds this person's, and the website person (if any) moves to second contact.
-def save_contact(lead_id: int, name: str, linkedin: str, company: str, title: str = "", domain: str = "") -> str:
+def save_contact(lead_id: int, name: str, linkedin: str, company: str, title: str = "", domain: str = "",
+                 handles: dict | None = None) -> str:
     from job_alerts.sources.xray_search import normalize_linkedin_url
     conn = _conn()
     lead = conn.execute(f"SELECT * FROM leads WHERE id = ? AND client_id IN {_in(client_ids())}", (lead_id,)).fetchone()
@@ -328,11 +415,17 @@ def save_contact(lead_id: int, name: str, linkedin: str, company: str, title: st
                       enrich_attempts=0)
         if lead["contact_email"] and not lead["contact_email"].endswith("@" + domain):
             fields.update(contact_email=None, email_status=None, email_method=None, email_source=None)
+    for key, value in (handles or {}).items():           # contact_x, contact_telegram, contact_discord, company_x
+        if key in HANDLE_FIELDS and value is not None and (value.strip() or None) != lead[key]:
+            fields[key] = value.strip() or None
     if not fields:
         conn.close()
         return "nothing changed"
     fields["updated_at"] = _now().isoformat()
     conn.execute(f"UPDATE leads SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), lead_id))
+    if "domain" in fields:                               # the same project's other leads get the website too
+        from job_alerts import website_emails
+        website_emails.share_domain(conn, lead["client_id"], lead_id, fields["domain"])
     conn.execute("INSERT INTO lead_events (client_id, lead_id, event, note, created_at) VALUES (?, ?, 'contact', ?, ?)",
                  (lead["client_id"], lead_id, name or company or domain, _now().isoformat()))
     conn.commit()
@@ -340,11 +433,35 @@ def save_contact(lead_id: int, name: str, linkedin: str, company: str, title: st
     return "saved"
 #--------------------------------------------------------------#
 
+# One plain line on what enrichment did, for the timeline and the message after the button
+NO_EMAIL_REASONS = {
+    "unresolved (no named person found)": "No named person on the website. Add a contact from LinkedIn and run it again.",
+    "domain not found": "The company's website wasn't found. Add it on this page and run it again.",
+    "domain uncertain": "Not sure which website is theirs. Check it on this page and run it again.",
+    "waiting for credits": "Out of email-check credits. It will try again once they're topped up.",
+    "skipped (recruitment agency)": "Skipped: this is a recruitment agency.",
+}
+
+def enrich_summary(lead, drafted: bool, failed: str | None = None) -> str:
+    if failed:
+        return f"Enrichment stopped with an error ({failed}). Try again later."
+    emails = [e for e in (lead["contact_email"], lead["extra_email"]) if e]
+    if not emails:
+        status = (lead["email_status"] or "").lower()
+        reason = next((v for k, v in NO_EMAIL_REASONS.items() if status.startswith(k)), None)
+        return "Enrichment done. No email found. " + (reason or "Add a contact from LinkedIn and run it again.")
+    found = f"Enrichment done. {len(emails)} email{'s' if len(emails) > 1 else ''} found"
+    if (lead["email_status"] or "") != "verified":
+        found += f" (not verified: {lead['email_status'] or 'unchecked'})"
+    if drafted:
+        return found + ". Draft ready to send."
+    return found + '. Draft not ready. Click "Write draft" to create it.'
+
 # Enrichment from the console: the same crawler cron runs, for the given leads, now.
 # Then research notes for any lead that got an email. Returns one line per lead.
 def enrich_now(lead_ids: list[int], progress=None) -> list[str]:
     import fcntl
-    from job_alerts import enrich
+    from job_alerts import enrich, website_emails
     from job_alerts.core import usage
     from job_alerts.core.config import load_config
     from job_alerts.research import run as research_run
@@ -369,24 +486,44 @@ def enrich_now(lead_ids: list[int], progress=None) -> list[str]:
             usage.set_context(client, "enrich")
             if progress:
                 progress(n, len(lead_ids), lead["company_name"])
+            if website_emails.is_on(cfg):               # list clients: read the website, nothing else
+                try:
+                    line = website_emails.enrich_lead(conn, cfg, lead["client_id"], lead_id, fresh=True)
+                except Exception as e:
+                    conn.rollback()
+                    line = f"Enrichment stopped with an error ({type(e).__name__}). Try again later."
+                conn.execute("INSERT INTO lead_events (client_id, lead_id, event, note, created_at) "
+                             "VALUES (?, ?, 'enriched', ?, ?)", (lead["client_id"], lead_id, line, _now().isoformat()))
+                conn.commit()
+                out.append(f"{lead['company_name']}: {line}")
+                continue
             if lead["enrich_next_at"] == enrich.DONE and lead["contact_email"]:
                 conn.execute("UPDATE leads SET enrich_next_at = NULL WHERE id = ?", (lead_id,))   # run again on request
                 conn.commit()
             try:
-                line = enrich.enrich_lead(conn, cfg, lead["client_id"], lead_id)
+                enrich.enrich_lead(conn, cfg, lead["client_id"], lead_id)
+                failed = None
             except Exception as e:
                 conn.rollback()
-                line = f"error: {type(e).__name__}: {str(e)[:150]}"
-            after = conn.execute("SELECT contact_email, extra_email FROM leads WHERE id = ?", (lead_id,)).fetchone()
+                failed = f"{type(e).__name__}"
+            after = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
             if (after["contact_email"] or after["extra_email"]) and research_run.settings(cfg)["enabled"]:
                 usage.set_context(client, "research")
                 try:
-                    line += " · research: " + research_run.research_lead(conn, cfg, lead["client_id"], lead_id)
-                except Exception as e:
+                    research_run.research_lead(conn, cfg, lead["client_id"], lead_id)
+                except Exception:
                     conn.rollback()
-                    line += f" · research error: {type(e).__name__}"
+            drafted = False
+            if after["contact_email"]:
+                from job_alerts import drafts as engine_drafts
+                try:
+                    have = conn.execute("SELECT COUNT(*) FROM email_drafts WHERE lead_id = ?", (lead_id,)).fetchone()[0]
+                    drafted = bool(have) or engine_drafts.draft_lead(conn, cfg, lead["client_id"], lead_id) == "drafted"
+                except Exception:
+                    conn.rollback()
+            line = enrich_summary(after, drafted, failed)
             conn.execute("INSERT INTO lead_events (client_id, lead_id, event, note, created_at) VALUES (?, ?, 'enriched', ?, ?)",
-                         (lead["client_id"], lead_id, line[:300], _now().isoformat()))
+                         (lead["client_id"], lead_id, line, _now().isoformat()))
             conn.commit()
             out.append(f"{lead['company_name']}: {line}")
     finally:
@@ -396,8 +533,11 @@ def enrich_now(lead_ids: list[int], progress=None) -> list[str]:
 #--------------------------------------------------------------#
 
 # The console's spreadsheets (only these are ever read from sheet_rows)
-@lru_cache(maxsize=1)
 def _spreadsheets() -> tuple[str, ...]:
+    return _spreadsheets_for(current())
+
+@lru_cache(maxsize=16)
+def _spreadsheets_for(_workspace: str) -> tuple[str, ...]:
     from job_alerts.core.config import load_config
     out = []
     for client in cfg()["clients"]:
@@ -419,8 +559,8 @@ def sheet_cells(key_header: str, key: int, conn=None) -> dict:
             cells = json.loads(r["cells"])
             if key_header in cells:
                 out.setdefault(r["tab"], {}).update(cells)
-    except sqlite3.OperationalError:                       # migration 017 not run yet
-        pass
+    except DBError:                       # migration 017 not run yet
+        conn.rollback()
     if own:
         conn.close()
     return out
@@ -432,7 +572,7 @@ def sheet_imported_at() -> str | None:
         row = conn.execute(f"SELECT MAX(imported_at) AS at FROM sheet_rows WHERE spreadsheet_id IN "
                            f"({','.join('?' * len(sids)) or 'NULL'})", sids).fetchone()
         return row["at"]
-    except sqlite3.OperationalError:
+    except DBError:
         return None
     finally:
         conn.close()
@@ -448,11 +588,12 @@ def people() -> list[dict]:
 
 # Engage: suggested posts from content-suggester, with the team's done / skipped marks
 def _suggester():
-    path = _suggester_db()
-    if not path.exists():
+    src = get_suggester_conn()
+    if src is None:
         return None, None
-    src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    src.row_factory = sqlite3.Row
+    if not cfg().get("suggester_client"):
+        src.close()
+        return None, None
     row = src.execute("SELECT id FROM clients WHERE name = ?", (cfg()["suggester_client"],)).fetchone()
     return src, (row["id"] if row else None)
 
@@ -471,7 +612,7 @@ def engage_posts() -> list[dict]:
     try:
         acts = {r["item_id"]: r["action"] for r in conn.execute(
             f"SELECT item_id, action FROM engage_actions WHERE client_id IN {_in(client_ids())}")}
-    except sqlite3.OperationalError:
+    except DBError:
         acts = {}
     conn.close()
     seen = set()
@@ -546,7 +687,7 @@ def cost_events() -> list[dict]:
             for r in src.execute("SELECT service, cost_usd, created_at FROM api_calls WHERE client_id = ?", (sid,)):
                 out.append({"what": "Post searches", "task": r["service"], "inr": (r["cost_usd"] or 0) * usd_inr,
                             "at": r["created_at"]})
-        except sqlite3.OperationalError:
+        except DBError:
             pass
         src.close()
     return out
@@ -602,6 +743,9 @@ def credits_left() -> list[dict]:
                 used += sum(_llm_to_inr(r[0] or 0, usd_inr) for r in src.execute(
                     "SELECT cost_usd FROM llm_calls WHERE created_at >= ?", (since,)))
                 src.close()
+        elif key == "workspace_email_checks":            # this workspace's own budget (not monthly)
+            used = conn.execute(f"SELECT COALESCE(SUM(credits), 0) FROM email_lookups WHERE client_id IN "
+                                f"{_in(client_ids())} AND created_at >= ?", (since,)).fetchone()[0]
         elif key == "search_usd":
             used = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM api_calls WHERE service LIKE 'unoblox%' "
                                 "AND created_at >= ?", (since,)).fetchone()[0]
@@ -613,5 +757,196 @@ def credits_left() -> list[dict]:
                     "share": (left / total) if total else 0, "since": since, "resets": bool(c.get("resets_monthly"))})
     conn.close()
     return out
+#--------------------------------------------------------------#
+#---------------------end-of-code------------------------------#
+
+#---------------------beginning-of-code------------------------#
+#--------------------------------------------------------------#
+
+# Emails: drafts written from enrichment (job_alerts/drafts.py) and the daily sending plan
+#--------------------------------------------------------------#
+
+def client_names() -> dict[int, str]:
+    conn = _conn()
+    out = {r["id"]: r["name"] for r in conn.execute(f"SELECT id, name FROM clients WHERE id IN {_in(client_ids())}")}
+    conn.close()
+    return out
+
+def client_label(client: str) -> str:
+    return (cfg().get("client_labels") or {}).get(client, cfg()["brand"])
+
+def next_step(lead: dict) -> str | None:
+    """Which email is next: first, follow_up_1, follow_up_2 or check_in (None once they replied)."""
+    if lead["stage"] in ("Replied", "Not a fit"):
+        return None
+    if not lead["first_email_on"]:
+        return "first"
+    return {0: "follow_up_1", 1: "follow_up_2"}.get(len(lead["follow_ups_on"]), "check_in")
+
+def drafts(lead_id: int) -> dict:
+    conn = _conn()
+    try:
+        rows = {r["step"]: dict(r) for r in conn.execute("SELECT * FROM email_drafts WHERE lead_id = ?", (lead_id,))}
+    except DBError:                       # migration 020 not run yet
+        rows = {}
+    conn.close()
+    return rows
+
+def save_draft(lead_id: int, step: str, subject: str, body: str) -> None:
+    conn = _conn()
+    conn.execute("UPDATE email_drafts SET subject = ?, body = ?, edited = 1, updated_at = ? WHERE lead_id = ? AND step = ?",
+                 (subject, body, _now().isoformat(), lead_id, step))
+    conn.commit()
+    conn.close()
+
+def write_drafts(lead_ids: list[int], new_version: bool = False, progress=None) -> list[str]:
+    """Draft the sequence for these leads (skips leads that already have drafts unless new_version)."""
+    from job_alerts import drafts as engine_drafts
+    from job_alerts.core.config import load_config
+    names = client_names()
+    conn = _conn()
+    out, cfgs = [], {}
+    try:
+        for n, lead_id in enumerate(lead_ids, start=1):
+            lead = conn.execute(f"SELECT * FROM leads WHERE id = ? AND client_id IN {_in(client_ids())}", (lead_id,)).fetchone()
+            if not lead:
+                continue
+            if progress:
+                progress(n, len(lead_ids), lead["company_name"])
+            have = conn.execute("SELECT COUNT(*) FROM email_drafts WHERE lead_id = ?", (lead_id,)).fetchone()[0]
+            if have and not new_version:
+                out.append(f"{lead['company_name']}: drafts already written")
+                continue
+            client = names[lead["client_id"]]
+            cfg_ = cfgs.setdefault(client, load_config(client))
+            variant = 1 + int(datetime.now().timestamp()) % 97 if new_version else 0
+            try:
+                result = engine_drafts.draft_lead(conn, cfg_, lead["client_id"], lead_id, variant, any_email=True)
+            except Exception as e:
+                conn.rollback()
+                result = f"error: {type(e).__name__}: {str(e)[:120]}"
+            out.append(f"{lead['company_name']}: {result}")
+    finally:
+        conn.close()
+    return out
+
+# ---- Automatic sender (auto_send clients): write, edit, approve, discard ----
+def write_auto_emails(lead_ids: list[int], progress=None) -> list[str]:
+    from job_alerts import outreach
+    from job_alerts.core import usage
+    from job_alerts.core.config import load_config
+    names, out = client_names(), []
+    conn = _conn()
+    try:
+        for n, lead_id in enumerate(lead_ids, start=1):
+            lead = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+            client = names.get(lead["client_id"]) if lead else None
+            if not client or not auto_send(client):
+                out.append(f"{lead['company_name'] if lead else lead_id}: not sent automatically")
+                continue
+            if progress:
+                progress(n, len(lead_ids), lead["company_name"])
+            cfg = load_config(client)
+            usage.set_context(client, "outreach")
+            try:
+                result = outreach.draft_one(conn, cfg, outreach._settings(cfg), lead["client_id"], lead)
+            except Exception as e:
+                conn.rollback()
+                result = f"couldn't write it ({type(e).__name__})"
+            out.append(f"{lead['company_name']}: {result}")
+    finally:
+        conn.close()
+    return out
+
+def _outreach_row(conn, lead_id: int):
+    return conn.execute("SELECT * FROM outreach WHERE lead_id = ? AND client_id IN " + _in(client_ids())
+                        + " ORDER BY id DESC LIMIT 1", (lead_id,)).fetchone()
+
+def save_auto_email(lead_id: int, subject: str, body: str, follow_up: str) -> str:
+    from job_alerts import outreach
+    conn = _conn()
+    try:
+        row = _outreach_row(conn, lead_id)
+        if not row or row["status"] not in ("drafted", "approved"):
+            return "nothing to edit: it's already sent"
+        conn.execute("UPDATE outreach SET subject = ?, body = ?, follow_up_body = ?, updated_at = ? WHERE id = ?",
+                     (subject.strip(), body.strip(), follow_up.strip(), _now().isoformat(), row["id"]))
+        outreach._refresh_lead(conn, _outreach_row(conn, lead_id))
+        conn.commit()
+        return "saved"
+    finally:
+        conn.close()
+
+def approve_auto_email(lead_id: int, approved: bool) -> str:
+    from job_alerts import outreach
+    conn = _conn()
+    try:
+        row = _outreach_row(conn, lead_id)
+        if not row or row["status"] not in ("drafted", "approved"):
+            return "nothing to approve: it's already sent"
+        now = _now().isoformat()
+        conn.execute("UPDATE outreach SET status = ?, approved = ?, approved_at = ?, error = NULL, updated_at = ? "
+                     "WHERE id = ?", ("approved" if approved else "drafted", int(approved),
+                                      now if approved else None, now, row["id"]))
+        outreach._refresh_lead(conn, _outreach_row(conn, lead_id))
+        conn.commit()
+        return "approved: queued to send" if approved else "back to draft: won't be sent"
+    finally:
+        conn.close()
+
+def discard_auto_email(lead_id: int) -> str:
+    conn = _conn()
+    try:
+        row = _outreach_row(conn, lead_id)
+        if not row or row["status"] not in ("drafted", "approved"):
+            return "nothing to discard: it's already sent"
+        conn.execute("DELETE FROM outreach WHERE id = ?", (row["id"],))
+        conn.execute("UPDATE leads SET outreach_status = NULL WHERE id = ?", (lead_id,))
+        conn.commit()
+        return "discarded"
+    finally:
+        conn.close()
+
+def mailto(to: str, subject: str, body: str) -> str:
+    from urllib.parse import quote
+    return f"mailto:{quote(to or '')}?subject={quote(subject or '')}&body={quote(body or '')}"
+#--------------------------------------------------------------#
+
+# The day's plan for each side: first emails toward the daily target, plus follow-ups due
+def today_plan() -> list[dict]:
+    from job_alerts import drafts as engine_drafts
+    from job_alerts.core.config import load_config
+    from job_alerts.outreach import _settings
+    today_iso = _now().date().isoformat()
+    names = client_names()
+    all_leads = leads()
+    conn = _conn()
+    try:
+        points = {r["lead_id"]: r["p"] for r in conn.execute(
+            f"SELECT lead_id, MAX(points) AS p FROM research_notes WHERE client_id IN {_in(client_ids())} GROUP BY lead_id")}
+    except DBError:
+        points = {}
+    conn.close()
+    plans = []
+    for client_id, client in sorted(names.items(), key=lambda kv: cfg()["clients"].index(kv[1])):
+        settings = _settings(load_config(client))
+        mine = [l for l in all_leads if l["client_id"] == client_id]
+        sent_today = [l for l in mine if l["first_email_on"] == today_iso]
+        follow_today = [l for l in mine if today_iso in (l["follow_ups_on"] or [])]
+        ready = [l for l in mine if l["stage"] == "Enriched Lead" and engine_drafts.sendable(l, settings)]
+        ready.sort(key=lambda l: l["signal_iso"], reverse=True)               # newest signal first...
+        ready.sort(key=lambda l: (l["priority"] or 9, -(points.get(l["id"]) or 0)))   # ...within priority and news
+        target = int((cfg().get("daily_targets") or {}).get(client, 10))
+        left = max(0, target - len(sent_today))
+        plans.append({
+            "client": client, "client_id": client_id, "label": client_label(client), "target": target,
+            "sent_today": sent_today, "follow_ups_sent_today": follow_today,
+            "queue": ready[:left], "ready_total": len(ready),
+            "follow_ups_due": sorted([l for l in mine if l["follow_up_due"]], key=lambda l: l["next_due"] or ""),
+            "unchecked": [l for l in mine if l["stage"] == "Enriched Lead" and not engine_drafts.sendable(l, settings)],
+            "named_waiting": [l for l in mine if l["stage"] == "Raw Lead" and l["contact_name"]],
+            "need_contact": [l for l in mine if l["stage"] == "Raw Lead" and not l["contact_name"]],
+        })
+    return plans
 #--------------------------------------------------------------#
 #---------------------end-of-code------------------------------#

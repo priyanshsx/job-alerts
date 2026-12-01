@@ -42,21 +42,25 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 #--------------------------------------------------------------#
 
-# Clients with a sheet and enrichment not switched off (enrich: {enabled: false} in the config)
+# Clients shown in the console (config/console.yaml) with enrichment not switched off
+# (enrich: {enabled: false}, or a list client: enrich.mode website_emails, run from the app)
 def enabled_clients() -> list[str]:
+    import yaml
+    console = yaml.safe_load((ROOT / "config" / "console.yaml").read_text()) or {}
+    shown = [c for ws in (console.get("workspaces") or {"": console}).values() for c in (ws or {}).get("clients") or []]
     out = []
-    for folder in sorted((ROOT / "config" / "clients").iterdir()):
-        if not (folder / "config.yaml").exists():
+    for name in dict.fromkeys(shown):
+        if not (ROOT / "config" / "clients" / name / "config.yaml").exists():
             continue
         try:
-            cfg = load_config(folder.name)
+            cfg = load_config(name)
         except Exception as e:
-            print(f"[{folder.name}] config not loaded: {e}")
+            print(f"[{name}] config not loaded: {e}")
             continue
-        if (getattr(cfg, "enrich", None) or {}).get("enabled", True) is False:
+        enrich_cfg = getattr(cfg, "enrich", None) or {}
+        if enrich_cfg.get("enabled", True) is False or enrich_cfg.get("mode") == "website_emails":
             continue
-        if (getattr(cfg, "sheets", None) or {}).get("spreadsheet_id"):
-            out.append(folder.name)
+        out.append(name)
     return out
 #--------------------------------------------------------------#
 
@@ -68,7 +72,8 @@ def make_verifier(conn, cfg, client_id: int) -> finder.Verifier:
     return finder.Verifier(conn, client_id, limit - credits_used(conn, "pattern", client_id))
 
 def _roles(cfg) -> list[str]:
-    return (getattr(cfg, "contacts", None) or {}).get("default_roles", [])
+    from job_alerts.crawler import roles
+    return roles.titles(cfg)                         # contacts.role_groups (or the old default_roles)
 #--------------------------------------------------------------#
 
 # Why a lead is skipped, or None
@@ -143,7 +148,8 @@ def enrich_lead(conn, cfg, client_id: int, lead_id: int, verifier: finder.Verifi
 
         # 4. A second person from the website (target role or legal representative); at most 2 tried
         person, second = None, None
-        others = [p for p in site.ranked_people(info["people"], roles) if not has_contact or
+        from job_alerts.crawler import roles as role_groups
+        others = [p for p in site.ranked_people(info["people"], roles, role_groups.ranks(cfg)) if not has_contact or
                   normalize_name(p["name"]) != normalize_name(lead["contact_name"])]
         if lead["contact_source"] == "manual" or "manual_lookup" in (lead["sources"] or ""):
             others = []                              # you named the person: no extra website guesses
@@ -197,6 +203,38 @@ def due_leads(conn, client_id: int) -> list[int]:
                         "ORDER BY enrich_next_at IS NOT NULL, priority, created_at DESC",
                         (client_id, _now().isoformat())).fetchall()
     return [r["id"] for r in rows]
+#--------------------------------------------------------------#
+
+# Leads where the website named nobody useful: look again (e.g. after the role groups changed).
+# Their websites are read fresh. Returns {client: [lead ids]}.
+def no_person_leads(clients: list[str]) -> dict[str, list[int]]:
+    conn = get_conn()
+    out = {}
+    for client in clients:
+        client_id = get_client_id(conn, client)
+        rows = conn.execute(
+            "SELECT id, domain FROM leads WHERE client_id = ? AND contact_email IS NULL AND extra_email IS NULL "
+            "AND (email_status LIKE 'unresolved%' OR email_status IN ('no contact found', 'not_found')) "
+            "AND COALESCE(status, '') NOT IN ('not a fit')", (client_id,)).fetchall()
+        out[client] = [r["id"] for r in rows]
+        for r in rows:
+            if r["domain"]:
+                conn.execute("UPDATE site_crawls SET crawled_at = '2000-01-01T00:00:00+00:00' WHERE domain = ?",
+                             (r["domain"],))
+        conn.execute(f"UPDATE leads SET enrich_next_at = NULL WHERE id IN ({','.join('?' * len(rows)) or 'NULL'})",
+                     [r["id"] for r in rows])
+    conn.commit()
+    conn.close()
+    return out
+
+def found_emails(lead_ids: list[int]) -> int:
+    if not lead_ids:
+        return 0
+    conn = get_conn()
+    n = conn.execute(f"SELECT COUNT(*) FROM leads WHERE id IN ({','.join('?' * len(lead_ids))}) "
+                     "AND (contact_email IS NOT NULL OR extra_email IS NOT NULL)", lead_ids).fetchone()[0]
+    conn.close()
+    return n
 #--------------------------------------------------------------#
 
 # The cron command. clients: None = all enabled clients. lead_ids: only these (Manual Lookup).

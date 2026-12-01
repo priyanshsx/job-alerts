@@ -6,10 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "job-alerts"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["python-dotenv", "pyyaml", "pydantic", "httpx", "openai", "gspread", "google-auth", "openpyxl", "pandas"]
+dependencies = ["python-dotenv", "pyyaml", "pydantic", "httpx", "openai", "gspread", "google-auth", "openpyxl", "pandas", "psycopg[binary]>=3.2"]
 
 [project.optional-dependencies]
 console = ["streamlit>=1.50"]
+app = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
 
 [tool.setuptools.packages.find]
 include = ["job_alerts"]

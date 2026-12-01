@@ -220,7 +220,8 @@ def contacts(client: str) -> None:
 
     cfg = load_config(client)
     settings = getattr(cfg, "contacts", None) or {}
-    roles_default = settings.get("default_roles", [])
+    from job_alerts.crawler import roles as role_groups
+    roles_default = role_groups.titles(cfg)              # contacts.role_groups (or the old default_roles)
     max_searches = settings.get("max_role_searches", 3)
     providers = settings.get("email_providers", [])
     warn_remaining = settings.get("warn_remaining", 20)

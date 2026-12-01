@@ -49,14 +49,18 @@ GENERIC_LOCALS = {"info", "kontakt", "contact", "office", "sales", "vertrieb", "
 LEGAL_LABEL = re.compile(
     r"(gesch[äa]ftsf[üu]hr(?:er(?:in)?|ung|ende[rn]?(?: gesellschafter(?:in)?)?)|vertretungsberechtigte[rn]?"
     r"(?: gesch[äa]ftsf[üu]hrer(?:in)?)?|vertreten durch(?: die gesch[äa]ftsf[üu]hrer)?|vorstand(?:svorsitzende[r]?)?"
-    r"|inhaber(?:in)?|managing directors?|chief executive officer|ceo|directors?|bestuurder[s]?|directie"
-    r"|prezes zarz[ąa]du|zarz[ąa]d|administrador(?:es)?|consejero delegado)\s*[:\-–]?\s*(.*)",
+    r"|inhaber(?:in)?|managing directors?|managing partners?|chief executive officer|ceo|president|owner|directors?"
+    r"|bestuurder[s]?|directie|algemeen directeur|statutair directeur"                       # Dutch
+    r"|prezes zarz[ąa]du|cz[łl]onek zarz[ąa]du|zarz[ąa]d"                                     # Polish
+    r"|administrador(?:es)?(?: [úu]nico)?|consejero delegado|director(?:a)? general|gerente"  # Spanish
+    r"|g[ée]rant(?:e)?|directeur g[ée]n[ée]ral|directrice g[ée]n[ée]rale|pr[ée]sident(?:e)?"  # French
+    r"|directeur de la publication|responsable de la publication)\s*[:\-–]?\s*(.*)",
     re.IGNORECASE)
-_UP = "A-ZÄÖÜÉÁÍÓÚŁŚŻ"
-_LO = "a-zäöüßéèáíóúñłśżćąęńő'"
+_UP = "A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝŁŚŻŹĆĄĘŃŐŰŠŽČŘĎŤŇ"
+_LO = "a-zàáâãäåæçèéêëìíîïñòóôõöøùúûüýÿßłśżźćąęńőűšžčřďťň'"
 _WORD = rf"[{_UP}][{_LO}]+(?:-[{_UP}][{_LO}]+)?"            # "Weber", "Anna-Lena"
 NAME = re.compile(rf"(?:(?:Dr|Prof|Dipl|Ing|Mag)\.?(?:-\w+\.?)?[ \t]+)*"   # titles are dropped
-                  rf"({_WORD}(?:[ \t]+(?:von|van|de|der|den|zu|da|di|del|la)){{0,2}}(?:[ \t]+{_WORD}){{1,2}})")
+                  rf"({_WORD}(?:[ \t]+(?:von|van|de|der|den|zu|da|di|del|la|le|du|dos|das|ten|ter)){{0,2}}(?:[ \t]+{_WORD}){{1,2}})")
 NOT_NAME_WORDS = {"gmbh", "kg", "ag", "co", "ltd", "inc", "telefon", "phone", "fax", "email", "e-mail", "mail",
                   "straße", "strasse", "str", "platz", "weg", "registergericht", "amtsgericht", "handelsregister",
                   "impressum", "imprint", "kontakt", "contact", "head", "chief", "officer", "director", "manager",
@@ -70,7 +74,12 @@ NOT_NAME_WORDS = {"gmbh", "kg", "ag", "co", "ltd", "inc", "telefon", "phone", "f
                   "frankfurt", "köln", "stuttgart", "düsseldorf", "wien", "zürich", "europe", "europa", "ihr",
                   "ihre", "your", "dein", "deine", "herr", "frau", "mr", "mrs", "ms", "dr", "prof", "seit", "since",
                   "auf", "nachfrage", "bitte", "hier", "alle", "north", "south", "america", "american", "asia",
-                  "führungskräfte", "standort", "standorte", "abteilung", "bereich", "kunden", "service"}
+                  "führungskräfte", "standort", "standorte", "abteilung", "bereich", "kunden", "service",
+                  "directeur", "directrice", "director", "directora", "gerente", "gérant", "gérante", "president",
+                  "président", "présidente", "prezes", "zarząd", "zarzadu", "zarządu", "członek", "bestuur",
+                  "directie", "algemeen", "statutair", "general", "général", "générale", "sistemas", "kierownik",
+                  "dyrektor", "responsable", "jefe", "hoofd", "administrador", "consejero", "delegado", "spółka",
+                  "bv", "nv", "sarl", "sas", "sa", "sl", "llc", "inc", "corp", "owner", "publication"}
 GENERIC_ROLES = ["geschäftsführer", "geschäftsführerin", "geschäftsführung", "managing director", "ceo",
                  "chief executive", "founder", "co-founder", "gründer", "inhaber", "owner", "vorstand",
                  "president", "cto", "cio", "coo", "cmo", "chief"]
@@ -146,7 +155,7 @@ def role_people(text: str, roles: list[str]) -> list[tuple[str, str]]:
         r = role.lower().strip()
         if len(r) < 3:
             continue
-        for m in re.finditer(rf"(?<![a-zäöü]){re.escape(r)}(?![a-zäöü])", low):
+        for m in re.finditer(rf"(?<!\w){re.escape(r)}(?!\w)", low):
             before = text[max(0, m.start() - 80): m.start()]
             after = text[m.end(): m.end() + 60]
             names = [n.group(1) for n in NAME.finditer(before)][-1:] + [n.group(1) for n in NAME.finditer(after)][:1]
@@ -159,16 +168,41 @@ def role_people(text: str, roles: list[str]) -> list[tuple[str, str]]:
     return out
 #--------------------------------------------------------------#
 
+# Links to a project's own channels, kept when a client's config asks for them (website_emails.socials)
+SOCIALS = {"telegram": re.compile(r"^https?://(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/[\w+]{3,}", re.I),
+           "discord": re.compile(r"^https?://(?:www\.)?(?:discord\.gg|discord\.com/invite|discordapp\.com/invite)/\w+", re.I),
+           "x": re.compile(r"^https?://(?:www\.)?(?:x|twitter)\.com/(?!intent|share|home|i/|search)\w{2,15}/?$", re.I),
+           "linktree": re.compile(r"^https?://(?:www\.)?linktr\.ee/\w+", re.I)}
+
+# The page groups with a client's extra words added: {"legal": ["privacy", "terms"], ...}.
+# A group of its own (e.g. "docs") is added after the usual ones; "hosts" in it matches subdomains (docs.x.io).
+def page_groups(extra: dict | None = None) -> list[tuple]:
+    groups = [(g, list(words), n, []) for g, words, n in PAGE_GROUPS]
+    for name, more in ((extra or {}).get("pages") or {}).items():
+        words = more.get("words", []) if isinstance(more, dict) else list(more)
+        hosts = more.get("hosts", []) if isinstance(more, dict) else []
+        keep = more.get("keep", 2) if isinstance(more, dict) else 2
+        found = next((g for g in groups if g[0] == name), None)
+        if found:
+            found[1].extend(words)
+            found[3].extend(hosts)
+        else:
+            groups.append((name, words, keep, hosts))
+    return groups
+
 # Which group a URL belongs to, or None
-def page_group(url: str, site: str) -> tuple[int, str] | None:
+def page_group(url: str, site: str, groups: list[tuple] | None = None) -> tuple[int, str] | None:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or web.registrable(parsed.netloc) != site:
         return None
     path = parsed.path.lower()
     if path.endswith(SKIP_EXTENSIONS) or path.count("/") > 4:
         return None
-    for rank, (group, words, _) in enumerate(PAGE_GROUPS):
+    host = parsed.netloc.lower().split(":")[0]
+    for rank, (group, words, _, *hosts) in enumerate(groups or PAGE_GROUPS):
         if any(w in path for w in words):
+            return rank, group
+        if hosts and any(host.startswith(h + ".") for h in hosts[0]):
             return rank, group
     return None
 #--------------------------------------------------------------#
@@ -197,9 +231,12 @@ def sitemap_urls(home_url: str) -> list[str]:
 #--------------------------------------------------------------#
 
 # Crawl one website (or reuse a crawl from the last REUSE_HOURS). roles: target roles from the config.
-def crawl(conn, domain: str, roles: list[str]) -> dict:
+# extra: a client's additions (website_emails in its config): more page words, more pages, social links.
+def crawl(conn, domain: str, roles: list[str], extra: dict | None = None, fresh: bool = False) -> dict:
+    groups = page_groups(extra)
+    max_pages = int((extra or {}).get("max_pages", MAX_PAGES))
     row = conn.execute("SELECT * FROM site_crawls WHERE domain = ?", (domain,)).fetchone()
-    if row and row["crawled_at"] and \
+    if not fresh and row and row["crawled_at"] and \
             datetime.fromisoformat(row["crawled_at"]) > _now() - timedelta(hours=REUSE_HOURS):
         return _load(conn, domain, row)
 
@@ -212,10 +249,10 @@ def crawl(conn, domain: str, roles: list[str]) -> dict:
     site = web.registrable(urlparse(home["url"]).netloc)
     pages = [home]
     first = web.read_html(home["html"], home["url"])
-    pool = {u: page_group(u, site) for u in first["links"] + sitemap_urls(home["url"])}
-    done, kept = {home["url"].rstrip("/")}, {g: 0 for g, _, _ in PAGE_GROUPS}
-    limits = {g: n for g, _, n in PAGE_GROUPS}
-    while len(pages) < MAX_PAGES:
+    pool = {u: page_group(u, site, groups) for u in first["links"] + sitemap_urls(home["url"])}
+    done, kept = {home["url"].rstrip("/")}, {g[0]: 0 for g in groups}
+    limits = {g[0]: g[2] for g in groups}
+    while len(pages) < max_pages:
         todo = sorted(((grp, len(u), u) for u, grp in pool.items()
                        if grp and u.rstrip("/") not in done and kept[grp[1]] < limits[grp[1]]))
         if not todo:
@@ -231,7 +268,7 @@ def crawl(conn, domain: str, roles: list[str]) -> dict:
         if group in ("legal", "contact", "team"):    # e.g. the team page linked from "about"
             for link in web.read_html(page["html"], page["url"])["links"]:
                 if link not in pool:
-                    pool[link] = page_group(link, site)
+                    pool[link] = page_group(link, site, groups)
     #--------------------------------------------------------------#
 
     texts = []
@@ -240,9 +277,14 @@ def crawl(conn, domain: str, roles: list[str]) -> dict:
         texts.append((page, read, web.unspell(read["text"])))
     site_names = list(dict.fromkeys(n for _, _, t in texts for n in names_in(t[:60000]) if looks_like_name(n)))
 
-    emails, people, all_text = {}, [], []
+    emails, people, all_text, socials = {}, [], [], {}
     for page, read, text in texts:
         all_text.append(f"{read['title']}\n{read['site_name']}\n{text}")
+        if (extra or {}).get("socials"):
+            for link in read["links"]:
+                for kind, pattern in SOCIALS.items():
+                    if pattern.match(link) and link.rstrip("/") not in [s["url"] for s in socials.get(kind, [])]:
+                        socials.setdefault(kind, []).append({"url": link.rstrip("/"), "source_url": page["url"]})
         found = web.find_emails(text) + [(e.lower(), -1) for e in read["extra_emails"] if "@" in e]
         for email, pos in found:
             name, fmt = (None, None) if is_generic(email) else name_for_email(text, email, pos, site_names)
@@ -266,13 +308,17 @@ def crawl(conn, domain: str, roles: list[str]) -> dict:
         elif match["kind"] == "role":
             match["kind"] = "email"
 
-    _save(conn, domain, home["url"], len(pages), list(emails.values()), people, "ok")
+    _save(conn, domain, home["url"], len(pages), list(emails.values()), people, "ok", socials or None)
     return {"status": "ok", "home_url": home["url"], "emails": list(emails.values()), "people": people,
-            "text": "\n".join(all_text)[:200_000], "pages": len(pages)}
+            "text": "\n".join(all_text)[:200_000], "pages": len(pages), "socials": socials,
+            "page_urls": [p["url"] for p in pages]}
 #--------------------------------------------------------------#
 
-def _save(conn, domain, home_url, pages, emails, people, status) -> None:
+def _save(conn, domain, home_url, pages, emails, people, status, socials: dict | None = None) -> None:
     now = _now().isoformat()
+    if socials is not None:                          # only crawls that looked for them (website_emails)
+        conn.execute("INSERT INTO site_crawls (domain, socials) VALUES (?, ?) ON CONFLICT (domain) DO UPDATE "
+                     "SET socials = excluded.socials", (domain, json.dumps(socials)))
     conn.execute("INSERT INTO site_crawls (domain, home_url, pages, emails_found, people, status, crawled_at) "
                  "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (domain) DO UPDATE SET home_url = excluded.home_url, "
                  "pages = excluded.pages, emails_found = excluded.emails_found, people = excluded.people, "
@@ -290,21 +336,25 @@ def _save(conn, domain, home_url, pages, emails, people, status) -> None:
 def _load(conn, domain, row) -> dict:
     emails = [dict(r) for r in conn.execute("SELECT email, name, email_format, is_generic, source_url "
                                             "FROM site_emails WHERE domain = ?", (domain,))]
+    socials = row["socials"] if "socials" in row.keys() else None
     return {"status": row["status"], "home_url": row["home_url"], "emails": emails,
-            "people": json.loads(row["people"] or "[]"), "text": "", "pages": row["pages"]}
+            "people": json.loads(row["people"] or "[]"), "text": "", "pages": row["pages"],
+            "socials": json.loads(socials or "{}")}
 #--------------------------------------------------------------#
 
 # People on the site worth an email, best first: target roles, then legal representatives.
 # Only people we can trust are real: legal representatives (Impressum) and names matched to an
 # email address. Names picked up next to a role word were too noisy ("Native Startups Actually").
-def ranked_people(people: list[dict], roles: list[str]) -> list[dict]:
+def ranked_people(people: list[dict], roles: list[str], ranks: dict[str, int] | None = None) -> list[dict]:
     people = [p for p in people if p.get("kind") in ("legal", "email")]
+    ranks = ranks or {r.lower(): i for i, r in enumerate(roles)}       # ranks: title -> role group (crawler/roles.py)
+    worst = max(ranks.values(), default=0)
     def rank(p):
         role = (p.get("role") or "").lower()
-        for i, r in enumerate(roles):
-            if role and (r.lower() in role or role in r.lower()):
-                return i
-        return len(roles) + 1 if p["kind"] == "legal" else len(roles) + 2
+        found = [g for t, g in ranks.items() if role and (t in role or role in t)]
+        if found:
+            return min(found)
+        return worst + 1 if p["kind"] == "legal" else worst + 2
     ranked = sorted((rank(p), i) for i, p in enumerate(people)
                     if rank(p) is not None and all(split_name(p["name"])))
     return [people[i] for _, i in ranked]

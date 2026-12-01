@@ -1,0 +1,33 @@
+client: haim_london
+display_name: Haim
+template: b2b
+
+# Placeholder: the Haim London campaign isn't built yet (ICP: claude/haim-london-icp.md in the project).
+# It exists so the Haim workspace can hold it; no lead source, enrichment or drafts run for it.
+
+offer: >
+  Haim builds and runs signal-based outbound for B2B companies: lead lists from hiring and other
+  public signals, enrichment, and ready-to-send emails, with a human sending every message.
+
+positioning: >
+  GTM engineering as a service, London-based.
+
+enrich:
+  enabled: false
+
+contacts:
+  email_providers:
+    - {name: pattern, monthly_limit: 0}
+    - {name: apollo, monthly_limit: 0}
+    - {name: prospeo, monthly_limit: 0}
+    - {name: hunter, monthly_limit: 0}
+    - {name: guess, monthly_limit: 0}
+
+outreach:
+  enabled: false
+  console_drafts: false
+
+digest:
+  send_email: false
+  email_to: ["priyansh@haiminternational.co"]
+  max_items: 20

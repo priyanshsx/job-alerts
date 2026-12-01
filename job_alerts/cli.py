@@ -54,9 +54,16 @@ def main():
             cmd.add_argument("--to", required=True, help="your own address")
 
     cmd = sub.add_parser("enrich", help="crawler: domains and emails for leads (all clients; run from cron)")
-    cmd.add_argument("--client", help="one client only (default: all clients with a sheet)")
+    cmd.add_argument("--client", help="one client only (default: all clients in the console)")
     cmd.add_argument("--all", action="store_true", help="all clients (the default)")
     cmd.add_argument("--minutes", type=float, default=8, help="stop taking new leads after this long")
+    cmd.add_argument("--retry-no-person", action="store_true",
+                     help="look again at leads where the website named nobody useful (reads their sites fresh)")
+
+    cmd = sub.add_parser("site-emails", help="read the websites of a list's leads and keep the emails on them")
+    cmd.add_argument("--client", required=True)
+    cmd.add_argument("--limit", type=int, help="this many leads at most")
+    cmd.add_argument("--again", action="store_true", help="also leads already read")
 
     cmd = sub.add_parser("research", help="research notes: recent company updates for leads with an email")
     cmd.add_argument("--client", required=True)
@@ -65,11 +72,24 @@ def main():
     cmd.add_argument("--rematch", action="store_true", help="re-apply the keywords to pages already read")
 
     args = parser.parse_args()
+    if args.command == "site-emails":
+        from job_alerts import website_emails
+        website_emails.run(args.client, limit=args.limit, again=args.again)
+        return
     if args.command == "research":
         usage.set_context(args.client, "research")
         research.run(args.client, lead_id=args.lead, minutes=args.minutes, rematch=args.rematch)
         return
     if args.command == "enrich":
+        if args.retry_no_person:
+            clients = [args.client] if args.client else enrich.enabled_clients()
+            ids = enrich.no_person_leads(clients)
+            total = sum(len(v) for v in ids.values())
+            print(f"retry: {total} leads where nobody useful was found before")
+            enrich.run(clients, minutes=args.minutes, lead_ids=ids)
+            done = sum(enrich.found_emails(v) for v in ids.values())
+            print(f"retry: {done} of those {total} leads now have an email")
+            return
         enrich.run([args.client] if args.client else None, minutes=args.minutes)
         return
     usage.set_context(args.client, args.command)       # search costs are logged per client and command

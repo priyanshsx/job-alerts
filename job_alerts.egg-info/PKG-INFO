@@ -11,5 +11,9 @@ Requires-Dist: gspread
 Requires-Dist: google-auth
 Requires-Dist: openpyxl
 Requires-Dist: pandas
+Requires-Dist: psycopg[binary]>=3.2
 Provides-Extra: console
 Requires-Dist: streamlit>=1.50; extra == "console"
+Provides-Extra: app
+Requires-Dist: fastapi>=0.115; extra == "app"
+Requires-Dist: uvicorn[standard]>=0.30; extra == "app"

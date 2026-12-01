@@ -11,18 +11,12 @@
 #--------------------------------------------------------------#
 
 # Imports libraries
-import os
-import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 from job_alerts.core.config import load_config
-from job_alerts.core.db import ROOT, get_conn, get_client_id
+from job_alerts.core.db import get_conn, get_client_id, get_suggester_conn, suggester_db_path
 from job_alerts.core.names import normalize_name
 #--------------------------------------------------------------#
 
-# Global variables
-DEFAULT_SUGGESTER_DB = ROOT.parent.parent / "content-suggester" / "content-suggester-repo" / "data" / "suggester.db"
-#--------------------------------------------------------------#
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -33,19 +27,17 @@ def _add_source(sources: str | None, source: str) -> str:
         items.append(source)
     return ", ".join(items)
 
-def _suggester_db() -> Path:
-    return Path(os.getenv("CONTENT_SUGGESTER_DB", str(DEFAULT_SUGGESTER_DB)))
+def _suggester_db():
+    return suggester_db_path()                       # kept for older imports
 #--------------------------------------------------------------#
 
 # New job posts for this client from content-suggester's database
 def read_hiring_posts(client: str) -> list[dict]:
-    path = _suggester_db()
-    if not path.exists():
-        print(f"[{client}] hiring posts: content-suggester database not found at {path} "
+    src = get_suggester_conn()                       # Postgres schema "content", or its SQLite file
+    if src is None:
+        print(f"[{client}] hiring posts: content-suggester database not found at {suggester_db_path()} "
               "(set CONTENT_SUGGESTER_DB in .env), skipping")
         return []
-    src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    src.row_factory = sqlite3.Row
     try:
         row = src.execute("SELECT id FROM clients WHERE name = ?", (client,)).fetchone()
         if not row:
@@ -95,10 +87,10 @@ def import_hiring_posts(client: str) -> None:
             cur = conn.execute(
                 """INSERT INTO leads (client_id, company_name, name_normalized, country, sources,
                    latest_signal, latest_signal_at, priority, links, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, 'hiring_post', ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, 'hiring_post', ?, ?, ?, ?, ?, ?) RETURNING id""",
                 (client_id, display, key, post["region"] or None, signal, post["posted_at"],
                  priority, post["url"], _now(), _now()))
-            lead_id = cur.lastrowid
+            lead_id = cur.fetchone()[0]
             new += 1
         else:
             is_newer = (post["posted_at"] or "") > (lead["latest_signal_at"] or "")

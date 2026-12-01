@@ -7,6 +7,11 @@ gspread
 google-auth
 openpyxl
 pandas
+psycopg[binary]>=3.2
+
+[app]
+fastapi>=0.115
+uvicorn[standard]>=0.30
 
 [console]
 streamlit>=1.50

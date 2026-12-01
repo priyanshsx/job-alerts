@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel
 from job_alerts.core.llm import call_llm
 from job_alerts.core.names import normalize_name
+from job_alerts.core import sheets
 from job_alerts.core.sheets import open_worksheet
 from job_alerts.sources import xray_search
 from job_alerts.sources.xray_search import normalize_linkedin_url
@@ -63,7 +64,7 @@ Result text: {snippet}"""
 # (in column B or C) are cleared so they aren't read as domains or names.
 def open_tab(cfg):
     sheets_cfg = getattr(cfg, "sheets", None) or {}
-    if not sheets_cfg.get("spreadsheet_id"):
+    if not sheets.is_on(cfg):                        # sheets are off: add people on the lead in the console
         return None
     ws = open_worksheet(sheets_cfg["spreadsheet_id"], sheets_cfg.get("lookup_tab", DEFAULT_TAB))
     values = ws.get_all_values()

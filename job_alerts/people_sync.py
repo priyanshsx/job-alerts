@@ -14,6 +14,7 @@
 from gspread.utils import rowcol_to_a1
 from job_alerts.core.config import load_config
 from job_alerts.core.db import get_conn, get_client_id
+from job_alerts.core import sheets
 from job_alerts.core.sheets import open_worksheet
 #--------------------------------------------------------------#
 
@@ -73,9 +74,8 @@ def people_sync(client: str, to_top: list[int] | None = None, force: bool = Fals
     cfg = load_config(client)
     sheets_cfg = getattr(cfg, "sheets", None)
     if not sheets_cfg or not sheets_cfg.get("spreadsheet_id"):
-        print(f"[{client}] no sheets.spreadsheet_id in config, skipping people sync")
-        return
-    if sheets_cfg.get("enabled", True) is False and not force:   # the console replaced the sheet
+        return                                       # no sheet (the normal case now)
+    if not sheets.is_on(cfg) and not force:          # sheets are off: the console replaced them
         return
 
     tab = sheets_cfg.get("people_tab", "People")

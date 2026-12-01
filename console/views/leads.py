@@ -17,6 +17,8 @@ import pandas as pd
 import streamlit as st
 import console_data as data
 from views._ui import market_filter, in_market, email_tag
+from views._emails import email_editor
+from job_alerts.drafts import STEPS, STEP_LABELS
 #--------------------------------------------------------------#
 
 # Global variables
@@ -57,7 +59,7 @@ def card(lead: dict) -> None:
         elif lead["contact_name"]:
             st.markdown(f"<span class='small'>{lead['contact_name']}</span> <span class='tag grey'>ready to enrich</span>",
                         unsafe_allow_html=True)
-        elif lead["stage"] == "Raw leads":
+        elif lead["stage"] == "Raw Lead":
             st.markdown("<span class='tag grey'>needs a contact</span>", unsafe_allow_html=True)
         if lead["stage"] in ("Sent", "Follow-up"):
             st.markdown(f"<span class='small'>{lead['emails_sent']} of 3 emails sent</span> {next_step_tag(lead)}",
@@ -72,13 +74,13 @@ def column_order(stage: str, leads: list[dict]) -> list[dict]:
 def board(leads: list[dict]) -> None:
     cols = st.columns(len(data.STAGES))
     days = data.schedule()
-    ready = [l["id"] for l in leads if l["stage"] == "Raw leads" and l["contact_name"]]
+    ready = [l["id"] for l in leads if l["stage"] == "Raw Lead" and l["contact_name"]]
     for col, stage in zip(cols, data.STAGES):
         in_stage = column_order(stage, [l for l in leads if l["stage"] == stage])
         with col:
-            st.markdown(f"**{stage}** · {len(in_stage)}")
+            st.markdown(f"**{data.STAGE_COLUMNS.get(stage, stage)}** · {len(in_stage)}")
             st.caption(data.STAGE_RULES[stage].format(**days))
-            if stage == "Raw leads" and ready:
+            if stage == "Raw Lead" and ready:
                 if st.button(f"Enrich {len(ready)} with a contact", key="enrich_all", type="primary", width="stretch"):
                     run_enrichment(ready)
             limit = st.session_state.get(f"more_{stage}", CARDS_PER_COLUMN)
@@ -151,6 +153,25 @@ def contact_box(lead: dict) -> None:
                      help="Finds the website and the email, checks it, then reads recent company news. About a minute."):
             run_enrichment([lead["id"]])
 
+def emails_box(lead: dict) -> None:
+    with st.container(border=True):
+        st.markdown("#### Email Draft")
+        found = data.drafts(lead["id"])
+        if not lead["contact_email"]:
+            st.caption("Written automatically once enrichment finds an email.")
+            return
+        nxt = data.next_step(lead)
+        order = ([nxt] if nxt else []) + [s for s in STEPS if s != nxt]
+        tabs = st.tabs([STEP_LABELS[s] + (" (next)" if s == nxt else "") for s in order])
+        for tab, step in zip(tabs, order):
+            with tab:
+                email_editor(lead, step, found.get(step), key=f"l_{step}_{lead['id']}", show_sent=step == nxt)
+        if found and st.button("Write a new version", key=f"redraft_{lead['id']}",
+                               help="Rewrites all four emails, including ones you edited."):
+            with st.spinner("Writing…"):
+                data.write_drafts([lead["id"]], new_version=True)
+            st.rerun()
+
 def status_box(lead: dict) -> None:
     lead_id = lead["id"]
     with st.container(border=True):
@@ -195,55 +216,106 @@ def timeline_box(lead: dict) -> None:
                 items.append((o[key], label, None))
         for e in lead["events"]:
             when = e.get("happened_on") or e["created_at"]
-            items.append((when, data.EVENTS.get(e["event"], e["event"]) + (f": {e['note']}" if e["note"] else ""), e["id"]))
-        for at, text, event_id in sorted((i for i in items if i[0]), key=lambda i: str(i[0]), reverse=True):
-            c1, c2 = st.columns([6, 1])
-            c1.markdown(f"<span class='small'>{nice(str(at))}</span> · {text}", unsafe_allow_html=True)
-            if event_id and c2.button("Undo", key=f"undo_{event_id}"):
-                data.undo_event(event_id)
-                st.rerun()
+            if e["event"] == "enriched":                       # older runs stored the raw log line
+                text = e["note"] if (e["note"] or "").startswith("Enrichment") else "Enrichment run"
+            else:
+                text = data.EVENTS.get(e["event"], e["event"]) + (f": {e['note']}" if e["note"] else "")
+            items.append((when, text, e["id"] if e["event"] != "enriched" else None))
+        rows = sorted((i for i in items if i[0]), key=lambda i: str(i[0]), reverse=True)
+        st.markdown("".join(f"<div class='tl'><span class='small'>{nice(str(at))}</span>&nbsp;·&nbsp;{text}</div>"
+                            for at, text, _ in rows), unsafe_allow_html=True)
+        last = next((i for i in rows if i[2]), None)          # the newest thing the team logged
+        if last and st.button(f"Undo: {last[1][:60]}", key=f"undo_{last[2]}", type="tertiary"):
+            data.undo_event(last[2])
+            st.rerun()
 #--------------------------------------------------------------#
+
+METHOD_LABELS = {"found on site": "Website", "company format": "Company format",
+                 "common format": "Format guess", "manual": "Added by you", "website": "Website",
+                 "linkedin": "From LinkedIn"}
+
+def chip(text: str, color: str = "grey", href: str | None = None, hint: str | None = None) -> str:
+    tip = f" title='{hint or text}'"
+    if href:
+        return f"<a class='chip {color}' href='{href}' target='_blank'{tip}>{text} ↗</a>"
+    return f"<span class='chip {color}'{tip}>{text}</span>"
+
+def short_ago(text) -> str:
+    """'10 days ago' -> '10d ago'."""
+    a = data.ago(text)
+    for long, short in ((" days", "d"), (" day", "d"), (" hours", "h"), (" hour", "h"), (" minutes", "m"), (" minute", "m")):
+        a = a.replace(long, short)
+    return a
+
+def status_chip(status: str | None) -> str:
+    s = (status or "").lower()
+    if s == "verified":
+        return chip("Verified", "green")
+    if s.startswith("catch"):
+        return chip("Catch-all", "amber", hint="Not verified: this company's mail server accepts every address")
+    if s.startswith("risky"):
+        return chip("Risky", "amber", hint="Not verified: the email check couldn't confirm it")
+    return chip(status or "Not checked", "pink")
+
+def chip_grid(chips: list[str], cols: int = 2) -> str:
+    """Chips in an even grid, each the same width."""
+    if not chips:
+        return ""
+    return f"<div class='chipgrid' style='grid-template-columns:repeat({cols},minmax(0,1fr))'>" + "".join(chips) + "</div>"
+
+def person_block(name, title, email, status, method, linkedin=None, source=None) -> str:
+    html = "<div class='person'><div class='who'><b>" + (name or "Contact") + "</b>" + \
+           (chip(title, "violet") if title else "") + "</div>"
+    if email:
+        html += f"<div class='mono'>{email}</div>"
+    chips = []
+    if email:
+        chips.append(status_chip(status))
+        if method:
+            chips.append(chip(METHOD_LABELS.get(method, method.capitalize()), "cyan",
+                              source if (source or "").startswith("http") else None))
+    if linkedin:
+        chips.append(chip("LinkedIn", "teal", linkedin))
+    return html + chip_grid(chips, 3) + "</div>"
 
 def enrichment_box(lead: dict) -> None:
     with st.container(border=True):
         st.markdown("#### Enrichment")
-        if lead["contact_email"]:
-            st.markdown(f"**{lead['contact_name'] or 'Contact'}**" + (f" · {lead['contact_title']}" if lead["contact_title"] else ""))
-            st.markdown(f"`{lead['contact_email']}` {email_tag(lead['email_status'])}", unsafe_allow_html=True)
-            how = lead["email_method"] or lead["contact_source"] or ""
-            src = f" · [where]({lead['email_source']})" if (lead["email_source"] or "").startswith("http") else ""
-            st.caption(f"How it was found: {how}{src}")
+        html = ""
+        if lead["contact_name"] or lead["contact_email"]:
+            html += person_block(lead["contact_name"], lead["contact_title"], lead["contact_email"], lead["email_status"],
+                                 lead["email_method"] or lead["contact_source"], lead["contact_linkedin"], lead["email_source"])
         else:
-            st.caption(f"No email yet. Status: {lead['email_status'] or 'not enriched yet'}"
-                       f"{' · tries so far: ' + str(lead['enrich_attempts']) if lead['enrich_attempts'] else ''}")
-        if lead["contact_linkedin"]:
-            st.markdown(f"[LinkedIn profile]({lead['contact_linkedin']})")
+            html += chip_grid([chip("No contact yet", "pink")], 3)
+        if not lead["contact_email"] and lead["email_status"]:
+            html += f"<div class='small' style='margin-top:6px'>Last try: {lead['email_status']}</div>"
         if lead["extra_email"]:
-            st.markdown("**Second contact**")
-            st.markdown(f"{lead['extra_name'] or ''}" + (f" · {lead['extra_title']}" if lead["extra_title"] else ""))
-            st.markdown(f"`{lead['extra_email']}` {email_tag(lead['extra_email_status'])}", unsafe_allow_html=True)
+            html += "<hr class='thin'>" + person_block(lead["extra_name"], lead["extra_title"], lead["extra_email"],
+                                                      lead["extra_email_status"], "website")
         if lead["domain"]:
-            st.markdown(f"**Website:** [{lead['domain']}](https://{lead['domain']})"
-                        + (" (uncertain)" if lead["domain_status"] == "uncertain" else ""))
-        crawl = lead["crawl"]
-        if crawl:
-            st.caption(f"Crawled {data.ago(crawl['crawled_at'])}: {crawl['pages'] or 0} pages, status {crawl['status']}")
-            named = [p for p in crawl["people"] if isinstance(p, dict) and p.get("name")]
+            crawl = lead["crawl"]
+            chips = [chip(lead["domain"], "grey", f"https://{lead['domain']}")]
+            if lead["domain_status"] == "uncertain":
+                chips.append(chip("Website uncertain", "amber"))
+            if crawl:
+                chips.append(chip(f"{crawl['pages'] or 0} pages · {short_ago(crawl['crawled_at'])}", "grey",
+                                  hint=f"{crawl['pages'] or 0} pages of their website read {data.ago(crawl['crawled_at'])}"))
+            chips += [chip(e["email"], "grey") for e in [e for e in lead["site_emails"] if e["is_generic"]][:3]]
+            html += "<hr class='thin'>" + chip_grid(chips)
+            named = [p for p in (crawl or {}).get("people", []) if isinstance(p, dict) and p.get("name")]
             if named:
-                st.markdown("**People on the website**")
-                for p in named[:8]:
-                    link = f" · [source]({p['source_url']})" if p.get("source_url") else ""
-                    st.markdown(f"- {p['name']}" + (f", {p.get('role')}" if p.get("role") else "") + link)
-        generic = [e for e in lead["site_emails"] if e["is_generic"]]
-        if generic:
-            st.markdown("**General addresses:** " + ", ".join(f"`{e['email']}`" for e in generic[:4]))
+                html += "<div class='small' style='margin:8px 0 4px'>Named on their website</div>" + chip_grid(
+                    [chip(p["name"], "violet", hint=(p.get("role") or p["name"])) for p in named[:8]])
+        st.markdown(html, unsafe_allow_html=True)
 
 def research_box(lead: dict) -> None:
     with st.container(border=True):
         st.markdown("#### Research notes")
         run = lead["research_run"]
         if not run:
-            st.caption("Company updates from the last 3 months. Read once an email is found.")
+            st.caption("Filled in when enrichment finds an email: the engine reads the company's own news, press "
+                       "and blog pages from the last 3 months and keeps the updates that matter (new plant, "
+                       "acquisition, SAP project, new IT head…).")
         else:
             st.caption(f"Website read {data.ago(run['ran_at'])}: {run['pages_read']} recent pages, "
                        f"{run['status']}. Next check {nice(run['next_at'])}.")
@@ -275,24 +347,16 @@ def detail(lead_id: int) -> None:
                 st.markdown(f"**[{p['title']}]({p['url']})** · {p['location'] or ''} · {nice(p['posted_at'])}")
                 if p["reason"]:
                     st.caption(p["reason"])
-                if p["description"]:
-                    with st.expander("Job description"):
-                        st.write(p["description"][:4000])
             if not lead["postings"]:
                 for link in data._split_links(lead["links"]):
                     st.markdown(f"[{link[:80]}]({link})")
+        emails_box(lead)
         status_box(lead)
         timeline_box(lead)
     with right:
         contact_box(lead)
         enrichment_box(lead)
         research_box(lead)
-        if lead["sheet"]:
-            with st.expander("From the old Google Sheet"):
-                for tab, cells in lead["sheet"].items():
-                    st.markdown(f"**{tab}**")
-                    st.dataframe(pd.DataFrame({"Column": list(cells), "Value": list(cells.values())}),
-                                 hide_index=True, width="stretch")
 #--------------------------------------------------------------#
 
 # Page

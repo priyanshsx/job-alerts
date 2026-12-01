@@ -30,9 +30,11 @@ def email_tag(status: str | None) -> str:
         return '<span class="tag warn">risky</span>'
     return f'<span class="tag grey">{status or "not checked"}</span>'
 
-def go(page: str, **state) -> None:
-    """Open another page with some state set (e.g. a stage filter on Leads)."""
+def go(page: str, query: dict | None = None, **state) -> None:
+    """Open another page with some state set (e.g. a stage filter on Leads, or ?lead=12)."""
     st.session_state.update(state)
+    if query:
+        st.switch_page(st.session_state["_pages"][page], query_params=query)
     st.switch_page(st.session_state["_pages"][page])
 #--------------------------------------------------------------#
 #---------------------end-of-code------------------------------#

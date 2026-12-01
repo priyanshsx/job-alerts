@@ -1,0 +1,3 @@
+./suggester/core/config.py
+./suggester/pipeline/sheet_sync.py
+./suggester/pipeline/themes.py

@@ -1,0 +1,65 @@
+client: r3ply
+display_name: R3PLY
+template: b2b
+
+offer: >
+  R3PLY writes and posts daily, human-written X replies for Web3 teams and founders (posted via X
+  Delegate, no passwords), so their account shows up under the posts their buyers already read.
+  Entry offer: a free reply strategy (the 50 accounts their buyers read, 5 replies in their voice
+  under this week's posts, and a short playbook).
+
+positioning: >
+  Done-for-you replies by CT-native writers, checked daily by the founder. For funded Web3 projects
+  with a live product whose posts don't reach far enough.
+
+# ---- Leads come from Shyn's list, not from job posts ----
+# python3 scripts/import_list.py --client r3ply   (newest CSV in data/inbox/r3ply/)
+list_import:
+  key: [[team_handle, team, project], [person_handle, person, handle]]   # one lead per person on the list
+  columns:                                 # lead field: the CSV column (any of these names)
+    company_name: [team_handle, team, project]
+    company_x: [team_handle, team, project]
+    contact_name: [person_handle, person, handle]
+    contact_x: [person_handle, person, handle]
+    contact_title: [role, title]
+  x_handles: [company_x, contact_x]        # stored as https://x.com/<handle>
+  at_handles: [company_name, contact_name] # shown as @handle
+  priority_from: {column: batch, values: {A: 1, B: 2, C: 3}}
+  signal: "Shyn's list: batch {batch}, {fit}, {role_type}"
+  meta: [batch, fit, role_type, person_followers, followers, sheet_row]
+
+# ---- Enrichment: only read the website you added, and keep the emails on it ----
+enrich:
+  enabled: false                           # not in the 10-minute cron; run from the app or:
+  mode: website_emails                     # python3 -m job_alerts site-emails --client r3ply
+website_emails:
+  check_budget: 50                         # MillionVerifier checks for R3PLY in total (keep in step with console.yaml)
+  socials: true                            # also keep the project's Telegram / Discord / X links
+  max_pages: 15
+  pages:                                   # added to the usual pages (legal, contact, team, press, careers)
+    legal: [privacy, terms, tos, cookie]
+    contact: [partner, partnership, business, media-kit, mediakit, press-kit, presskit, brand, advertise, collab]
+    docs: {hosts: [docs, gitbook, help], words: [docs, faq], keep: 2}
+  email_order: [partnerships, partners, partner, bd, business, biz, marketing, growth, collab, collabs,
+                hello, gm, contact, team, info, press, media]
+  skip_emails: [privacy, legal, dpo, support, help, security, careers, jobs, hr, noreply, no-reply, abuse,
+                compliance, bugs, bounty, unsubscribe, billing, invoice]
+
+# ---- Nothing paid runs for R3PLY apart from the checks above ----
+contacts:
+  default_roles: [Head of Marketing, Growth Lead, Community Manager, Business Development]
+  email_providers:
+    - {name: pattern, monthly_limit: 0}
+    - {name: apollo, monthly_limit: 0}
+    - {name: prospeo, monthly_limit: 0}
+    - {name: hunter, monthly_limit: 0}
+    - {name: guess, monthly_limit: 0}
+
+outreach:
+  enabled: false
+  console_drafts: false                    # openers are written by hand for now (Telegram, email, X)
+
+digest:
+  send_email: false
+  email_to: ["priyansh@haiminternational.co"]
+  max_items: 20

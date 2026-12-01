@@ -1,0 +1,35 @@
+/* haim_console design tokens: the mockup's colours (light page, dark sidebar, teal accent, Inter) */
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-page: #f4f5f7;
+  --color-ink: #16181d;
+  --color-muted: #5d6470;
+  --color-line: #e3e6ea;
+  --color-soft: #eef0f3;
+  --color-accent: #0b5d63;
+  --color-accent-dark: #08464a;
+  --color-accent-soft: #e7f1f1;
+  --color-side: #16181d;
+  --color-side-hover: #2a2f39;
+  --color-side-ink: #c9ced6;
+}
+
+@layer base {
+  html, body { background: var(--color-page); color: var(--color-ink); }
+  a { color: var(--color-accent); }
+}
+
+/* Chips: small coloured labels (status, how an email was found, titles) */
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: 6px;
+        padding: 3px 9px; font-size: 12.5px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
+.chip-green  { background: #d9f99d; color: #3f6212; }
+.chip-cyan   { background: #a5f3fc; color: #155e75; }
+.chip-pink   { background: #fecdd3; color: #9f1239; }
+.chip-amber  { background: #fde68a; color: #92400e; }
+.chip-violet { background: #ddd6fe; color: #5b21b6; }
+.chip-grey   { background: #e5e7eb; color: #374151; }
+.chip-teal   { background: #ccfbf1; color: #0b5d63; }

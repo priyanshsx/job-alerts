@@ -1,0 +1,3 @@
+c685d879b5a8c30b8afa568be7257e10  ./suggester/core/config.py
+80cbe44468c407f760a4486bcc942a98  ./suggester/pipeline/sheet_sync.py
+65947c6499dbb7f8247c0fee421be023  ./suggester/pipeline/themes.py

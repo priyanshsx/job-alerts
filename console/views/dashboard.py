@@ -23,11 +23,11 @@ posts = data.engage_posts()
 st.subheader("Last run")
 c1, c2, c3, c4 = st.columns(4)
 with c1, st.container(border=True):
-    st.metric("Job search", data.ago(runs["job_search"]))
-    st.caption(f"{runs['new_postings_7d']} new job posts in the last 7 days")
+    st.metric("New leads fetched", data.ago(runs["job_search"]))
+    st.caption(f"{runs['new_postings_7d']} new hiring signals in the last 7 days")
 with c2, st.container(border=True):
     st.metric("Enrichment", data.ago(runs["enrichment"]))
-    st.caption(f"{runs['enrich_waiting']} leads still being looked up")
+    st.caption(f"{runs['enrich_waiting']} raw leads still being looked up")
 with c3, st.container(border=True):
     st.metric("Posts to engage", data.ago(runs["posts"]))
     st.caption(f"{len([p for p in posts if not p['action']])} posts waiting")
@@ -37,15 +37,17 @@ with c4, st.container(border=True):
 #--------------------------------------------------------------#
 
 st.subheader("Pending tasks")
-reach = [l for l in leads if l["stage"] == "Enrichment"]
-needs_contact = [l for l in leads if l["stage"] == "Raw leads" and not l["contact_name"]]
+reach = [l for l in leads if l["stage"] == "Enriched Lead"]
+needs_contact = [l for l in leads if l["stage"] == "Raw Lead" and not l["contact_name"]]
 due = [l for l in leads if l["follow_up_due"]]
 replies = [l for l in leads if l["stage"] == "Replied"]
 todo_posts = [p for p in posts if not p["action"]]
-tasks = [("Leads to reach out to", len(reach), "Email found, nothing sent yet", "leads", {"stage_filter": "Enrichment"}),
-         ("Follow-ups due", len(due), "Follow-up 1, follow-up 2 or a check-in", "leads", {"stage_filter": "Follow-up"}),
+sent_today = {p["label"]: (len(p["sent_today"]), p["target"]) for p in data.today_plan()}
+today_note = " · ".join(f"{label} {n}/{t}" for label, (n, t) in sent_today.items())
+tasks = [("Ready to email", len(reach), f"First emails sent today: {today_note}", "leads", {"stage_filter": "Enriched Lead"}),
+         ("Follow-ups due", len(due), "Drafts are ready on each lead", "leads", {"stage_filter": "Follow-up"}),
          ("Replies", len(replies), "They wrote back", "leads", {"stage_filter": "Replied"}),
-         ("Leads that need a contact", len(needs_contact), "Add a name from LinkedIn", "leads", {"stage_filter": "Raw leads"}),
+         ("Need a contact", len(needs_contact), "Add a name from LinkedIn", "leads", {"stage_filter": "Raw Lead"}),
          ("Posts to engage with", len(todo_posts), "Comment or reply this week", "engage", {})]
 cols = st.columns(5)
 for col, (label, n, note, page, state) in zip(cols, tasks):
@@ -59,7 +61,7 @@ for col, (label, n, note, page, state) in zip(cols, tasks):
 left, right = st.columns([3, 2])
 with left:
     st.subheader("Leads by stage")
-    counts = pd.DataFrame({"Stage": data.STAGES, "Leads": [sum(l["stage"] == s for l in leads) for s in data.STAGES]})
+    counts = pd.DataFrame({"Stage": [data.STAGE_COLUMNS.get(x, x) for x in data.STAGES], "Leads": [sum(l["stage"] == s for l in leads) for s in data.STAGES]})
     st.bar_chart(counts, x="Stage", y="Leads", horizontal=True, color="#0b5d63", height=260)
 with right:
     st.subheader("This month")

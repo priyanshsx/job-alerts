@@ -29,7 +29,10 @@ KEY_HEADERS = ["Lead ID", "Person ID"]         # a tab with one of these links i
 #--------------------------------------------------------------#
 
 def _console_cfg() -> dict:
-    return yaml.safe_load((ROOT / "config" / "console.yaml").read_text())
+    import sys
+    sys.path.insert(0, str(ROOT / "console"))
+    import console_data                                # the default workspace's settings
+    return console_data.cfg()
 #--------------------------------------------------------------#
 
 # Copies every tab of one spreadsheet into sheet_rows (each tab's old copy is replaced)

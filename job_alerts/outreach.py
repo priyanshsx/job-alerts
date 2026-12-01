@@ -3,9 +3,11 @@
 
 # File: job_alerts/outreach.py
 # Purpose: email outreach for leads and requests, with you stepping in three times.
-#   outreach-draft  (Monday, after you tick "Reach out" in the Leads tab)
-#                   writes a first email + one follow-up per ticked lead that has an email,
-#                   into the Outreach tab. You edit if needed and tick "Approve".   <- step 1 and 2
+#   Since 30 Nov 2026 it all happens in the console (no Google Sheet):
+#   "Write email" on a lead (or for several leads on the board)
+#                   writes a first email + one follow-up for it. You edit if needed and click
+#                   "Approve".                                                     <- step 1 and 2
+#   outreach-draft  the same from the command line, for every lead marked reach_out
 #   outreach        (every 30 minutes, from cron)
 #                   reads replies, picks up your approvals, and sends at most ONE email per run,
 #                   within the daily limit, on weekdays, in the recipient's working hours.
@@ -22,7 +24,6 @@ import random
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo
-from gspread.utils import rowcol_to_a1
 from pydantic import BaseModel
 from job_alerts import outreach_mail
 from urllib.parse import quote
@@ -30,6 +31,7 @@ from job_alerts.core.config import load_config
 from job_alerts.core.email import send_email
 from job_alerts.core.db import get_conn, get_client_id
 from job_alerts.core.llm import call_llm
+from job_alerts.core import sheets
 from job_alerts.core.sheets import open_worksheet
 from job_alerts.sync import sync
 #--------------------------------------------------------------#
@@ -163,7 +165,7 @@ def _block(conn, client_id: int, email: str, reason: str) -> None:
 def _lead_status(row) -> str:
     s = row["status"]
     if s == "drafted":
-        return "draft ready: approve in Outreach tab"
+        return "draft ready: approve it on the lead"
     if s == "approved":
         return "approved: queued to send"
     if s == "alerted":
@@ -202,57 +204,64 @@ def _draft(cfg, settings: dict, client_id: int, lead) -> tuple[Draft, str]:
     return call_llm(f"outreach_draft_{kind}", prompt, Draft, client_id, max_tokens=900), kind
 #--------------------------------------------------------------#
 
-# Monday: drafts for leads ticked "Reach out"
+# Write the first email + follow-up for one lead (needs a verified email). Returns what happened.
+def draft_one(conn, cfg, settings: dict, client_id: int, lead) -> str:
+    email = (lead["contact_email"] or "").strip().lower()
+    if conn.execute("SELECT 1 FROM outreach WHERE client_id = ? AND lead_id = ?", (client_id, lead["id"])).fetchone():
+        return "already has an email"
+    if not email:
+        status = "needs an email: add the contact on the lead, then run enrichment"
+    elif lead["email_status"] != "verified" and not settings["send_to_risky"]:
+        status = f"email not verified ({lead['email_status']}): not written"
+    elif _blocked(conn, email):
+        status = "on the do-not-contact list"
+    else:
+        status = None
+    if status:
+        conn.execute("UPDATE leads SET outreach_status = ? WHERE id = ?", (status, lead["id"]))
+        conn.commit()
+        return status
+
+    draft, kind = _draft(cfg, settings, client_id, lead)
+    links = (lead["links"] or "").split()
+    conn.execute(
+        """INSERT INTO outreach (client_id, lead_id, kind, company, to_email, to_name, signal, link,
+           timezone, subject, body, follow_up_body, draft_subject, draft_body, draft_follow_up,
+           status, approved, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'drafted', 0, ?, ?)
+           ON CONFLICT (client_id, lead_id) DO NOTHING""",
+        (client_id, lead["id"], kind, lead["company_name"], email, lead["contact_name"],
+         lead["latest_signal"], links[0] if links else None, _timezone(lead["country"], settings),
+         draft.subject, draft.body, draft.follow_up, draft.subject, draft.body, draft.follow_up,
+         _now().isoformat(), _now().isoformat()))
+    conn.execute("UPDATE leads SET reach_out = 1 WHERE id = ?", (lead["id"],))
+    row = conn.execute("SELECT * FROM outreach WHERE client_id = ? AND lead_id = ?",
+                       (client_id, lead["id"])).fetchone()
+    _refresh_lead(conn, row)
+    conn.commit()
+    return f"drafted ({kind}) for {email}"
+
+# Every lead marked reach_out that has no email written yet
 def draft_outreach(client: str) -> None:
     cfg = load_config(client)
     settings = _settings(cfg)
     if not settings.get("enabled", True):            # outreach.enabled: false in the client's config
         print(f"[{client}] outreach is switched off in the config: no drafts written")
         return
-    sync(client)                                     # read the "Reach out" ticks
+    sync(client)                                     # only does something if the client's sheet is on
     conn = get_conn()
     client_id = get_client_id(conn, client)
     leads = conn.execute("SELECT * FROM leads WHERE client_id = ? AND reach_out = 1 AND id NOT IN "
                          "(SELECT lead_id FROM outreach WHERE client_id = ?)", (client_id, client_id)).fetchall()
     drafted = 0
     for lead in leads:
-        email = (lead["contact_email"] or "").strip().lower()
-        if not email:
-            status = "needs an email: type the contact name in this row, then run enrich"
-        elif lead["email_status"] != "verified" and not settings["send_to_risky"]:
-            status = f"email not verified ({lead['email_status']}): not sent"
-        elif _blocked(conn, email):
-            status = "on the do-not-contact list"
-        else:
-            status = None
-        if status:
-            conn.execute("UPDATE leads SET outreach_status = ? WHERE id = ?", (status, lead["id"]))
-            conn.commit()
-            print(f"  {lead['company_name']}: {status}")
-            continue
-
-        draft, kind = _draft(cfg, settings, client_id, lead)
-        links = (lead["links"] or "").split()
-        conn.execute(
-            """INSERT INTO outreach (client_id, lead_id, kind, company, to_email, to_name, signal, link,
-               timezone, subject, body, follow_up_body, draft_subject, draft_body, draft_follow_up,
-               status, approved, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'drafted', 0, ?, ?)
-               ON CONFLICT (client_id, lead_id) DO NOTHING""",
-            (client_id, lead["id"], kind, lead["company_name"], email, lead["contact_name"],
-             lead["latest_signal"], links[0] if links else None, _timezone(lead["country"], settings),
-             draft.subject, draft.body, draft.follow_up, draft.subject, draft.body, draft.follow_up,
-             _now().isoformat(), _now().isoformat()))
-        row = conn.execute("SELECT * FROM outreach WHERE client_id = ? AND lead_id = ?",
-                           (client_id, lead["id"])).fetchone()
-        _refresh_lead(conn, row)
-        conn.commit()
-        drafted += 1
-        print(f"  {lead['company_name']}: drafted ({kind}) for {email}")
+        result = draft_one(conn, cfg, settings, client_id, lead)
+        drafted += result.startswith("drafted")
+        print(f"  {lead['company_name']}: {result}")
     conn.close()
     print(f"[{client}] outreach drafts: {drafted} new")
     sync_tab(client)
-    sync(client)                                     # show each lead's outreach status
+    sync(client)
 #--------------------------------------------------------------#
 
 # The Outreach tab: one row per lead. You edit Subject / Email / Follow-up and tick Approve.
@@ -280,6 +289,9 @@ def _cell_value(header: str, row) -> str:
 
 def sync_tab(client: str) -> None:
     cfg = load_config(client)
+    if not sheets.is_on(cfg):                        # sheets are off: approvals happen in the console
+        return
+    from gspread.utils import rowcol_to_a1
     settings = _settings(cfg)
     ws = open_worksheet(cfg.sheets["spreadsheet_id"], settings["outreach_tab"])
     values = ws.get_all_values()
@@ -518,10 +530,8 @@ def _alert_html(cfg, settings: dict, items: list[tuple[str, object]], footer: st
   <pre style="white-space:pre-wrap;font-family:inherit;background:#f7f7f7;padding:10px;border-radius:6px">{esc(body)}</pre>
   <a href="{mailto}" style="display:inline-block;padding:8px 14px;background:#0f6cbd;color:#fff;border-radius:6px;text-decoration:none">Open in Outlook</a>
 </div>""")
-    sheet = f"https://docs.google.com/spreadsheets/d/{cfg.sheets['spreadsheet_id']}"
     return (f"<div style='font-family:Arial,sans-serif;max-width:680px'>{''.join(blocks)}"
-            f"<p>After sending, tick <b>Sent by me</b> (or <b>Follow-up sent by me</b>) in the "
-            f"<a href='{sheet}'>Outreach tab</a>. Got a reply? Pick a <b>Reply label</b> there.</p></div>")
+            f"<p>After sending, log it on the lead in the console. Got a reply? Log that there too.</p></div>")
 
 def run_alerts(client: str, cfg, settings: dict, conn, client_id: int, test: bool = False) -> str:
     now = _now()
@@ -631,9 +641,9 @@ def report(client: str) -> None:
     print(f"[{client}] outreach results (type: sent / replied / interested or question / edited before sending)")
     for r in conn.execute(
             """SELECT kind, COUNT(*) AS sent,
-                      TOTAL(status = 'replied') AS replied,
-                      TOTAL(reply_label IN ('interested', 'question')) AS positive,
-                      TOTAL(body != draft_body OR subject != draft_subject) AS edited
+                      SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) AS replied,
+                      SUM(CASE WHEN reply_label IN ('interested', 'question') THEN 1 ELSE 0 END) AS positive,
+                      SUM(CASE WHEN body != draft_body OR subject != draft_subject THEN 1 ELSE 0 END) AS edited
                FROM outreach WHERE client_id = ? AND sent_at IS NOT NULL GROUP BY kind""", (client_id,)):
         print(f"  {r['kind']:<8} {r['sent']} / {int(r['replied'])} / {int(r['positive'])} / {int(r['edited'])}")
     conn.close()

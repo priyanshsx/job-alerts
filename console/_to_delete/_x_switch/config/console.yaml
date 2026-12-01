@@ -1,0 +1,70 @@
+# Settings for the console (the web app and the old Streamlit console).
+# One section per workspace under "workspaces:". The switcher in the app's sidebar lists them in this order.
+# A workspace only ever reads its own clients: nothing about any other client shows up in it.
+# "shared:" holds what all workspaces use (markets, the paid accounts' credits). A workspace can override
+# any of it with a key of the same name.
+# After editing: restart the API (it copies the workspaces into Postgres at start).
+
+default_workspace: Vizcorn               # what the Streamlit console shows
+
+shared:
+  # Markets: country codes as the leads table stores them
+  markets:
+    DACH: [DE, AT, CH]
+    EU: [NL, ES, PL, FR, IT, BE, LU, CZ, SK, HU, RO, PT, IE, DK, SE, FI, NO, GB, UK]
+    US: [US]
+    IN: [IN]
+    APAC: [SG, AU, NZ, JP, KR, MY, TH, VN, ID, PH, HK, CN, TW]
+
+  # Follow-up reminders after the first message (no reply yet)
+  follow_ups:
+    first_after_days: 7                 # follow-up 1: 7 days after the first message
+    second_after_days: 5                # follow-up 2: 5 days after follow-up 1
+    check_in_after_days: 25             # then a check-in this many days after the last one (and again after each)
+
+  # Credits left on the paid accounts: what you had on the "since" date; the console subtracts what was used
+  # after it. One balance per account, whichever workspace used it. Update these when you top up.
+  credits:
+    serper:          {total: 2500, since: "2026-11-01", label: Google searches (Serper)}
+    millionverifier: {total: 100,  since: "2026-11-01", label: Email checks (MillionVerifier), resets_monthly: true}
+    llm_inr:         {total: 5000, since: "2026-11-01", label: AI balance (INR)}
+    search_usd:      {total: 20,   since: "2026-11-01", label: People search (USD)}
+
+workspaces:
+  Vizcorn:
+    clients: [vizcorn, vizcorn_india]   # engine clients shown together, one campaign each
+    suggester_client: vizcorn           # content-suggester client for the Engage page
+    client_labels:                      # how each campaign is named in the app
+      vizcorn: EU & US
+      vizcorn_india: India
+    daily_targets:                      # first cold emails a day (follow-ups come on top)
+      vizcorn: 10
+      vizcorn_india: 10
+    import:                             # the old Google Sheet import (scripts/import_sheet.py)
+      sync: [vizcorn, vizcorn_india]
+      people_sync: [vizcorn]
+
+  R3PLY:
+    clients: [r3ply]
+    client_labels:
+      r3ply: Shyn's list
+    daily_targets:
+      r3ply: 25
+    markets: {}                         # leads have no country: no market filter
+    channels: [Telegram, Email, X, Discord]   # asked when you log a message (first one preselected)
+    follow_ups:                         # Shyn's cadence: day 3, day 7, day 14 after the opener
+      first_after_days: 3
+      second_after_days: 4
+      check_in_after_days: 7
+    credits:
+      workspace_email_checks: {total: 50, since: "2026-11-30", label: Email checks (R3PLY budget)}
+
+  Haim:
+    clients: [haim_london, quartermaster]
+    suggester_client: quartermaster
+    client_labels:
+      haim_london: Haim London
+      quartermaster: Quartermaster
+    daily_targets:
+      haim_london: 10
+      quartermaster: 10

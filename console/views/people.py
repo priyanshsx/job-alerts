@@ -41,13 +41,8 @@ event = st.dataframe(df.drop(columns=["id"]), hide_index=True, width="stretch", 
 rows = event.selection.rows if event else []
 if rows:
     person_id = int(df.iloc[rows[0]]["id"])
-    sheet = data.sheet_cells("Person ID", person_id)
     with st.container(border=True):
         st.markdown(f"#### {df.iloc[rows[0]]['Name']}")
         st.write(df.iloc[rows[0]]["Why connect"] or "")
-        for tab, cells in sheet.items():
-            st.markdown(f"**From the sheet: {tab}**")
-            st.dataframe(pd.DataFrame({"Column": list(cells), "Value": list(cells.values())}),
-                         hide_index=True, width="stretch")
 #--------------------------------------------------------------#
 #---------------------end-of-code------------------------------#

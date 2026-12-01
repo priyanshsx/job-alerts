@@ -25,6 +25,20 @@ div[data-testid="stVerticalBlockBorderWrapper"]{background:#fff}
 .small{font-size:0.82rem;color:#5d6470}
 .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:0.75rem;background:#e7f1f1;color:#0b5d63;margin-right:4px}
 .tag.warn{background:#fdf1e3;color:#92400e}.tag.grey{background:#eef0f3;color:#454b55}
+.chip{display:inline-block;padding:2px 9px;border-radius:6px;font-size:0.8rem;font-weight:500;margin:2px 4px 2px 0;
+      text-decoration:none!important;line-height:1.5;white-space:nowrap}
+.chip.green{background:#d9f99d;color:#3f6212}.chip.cyan{background:#a5f3fc;color:#155e75}
+.chip.pink{background:#fecdd3;color:#9f1239}.chip.amber{background:#fde68a;color:#92400e}
+.chip.violet{background:#ddd6fe;color:#5b21b6}.chip.grey{background:#e5e7eb;color:#374151}
+.chip.teal{background:#ccfbf1;color:#0b5d63}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.92rem}
+.chipgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0 2px}
+.chipgrid .chip{margin:0;display:block;text-align:center;overflow:hidden;text-overflow:ellipsis;padding:4px 8px}
+.person .who{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.person .who .chip{margin:0}
+.person .mono{margin-top:2px}
+hr.thin{border:none;border-top:1px solid #e3e6ea;margin:12px 0}
+.tl{padding:7px 0;border-bottom:1px solid #eef0f3}.tl:last-child{border-bottom:none}
+.label{font-size:0.75rem;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin:10px 0 2px}
 </style>""", unsafe_allow_html=True)
 
 leads = data.leads()

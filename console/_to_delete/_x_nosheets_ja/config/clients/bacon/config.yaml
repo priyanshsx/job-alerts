@@ -1,0 +1,163 @@
+client: bacon
+display_name: BrownBaconX
+template: b2b
+
+offer: >
+  A signal-based prospecting engine, set up and run for you. Every week you get
+  a short, ranked list of companies showing a current need for your services
+  (for example, hiring for the problem you solve) and decision-makers matched to
+  your ideal customer, each with a reason to reach out now. No LinkedIn
+  automation: you stay in control of every message. Entry offer: a four-week
+  pilot delivering at least 30 qualified leads, configured to your offer,
+  markets and exclusions.
+
+positioning: >
+  GTM engineering for B2B consultancies and service firms that grow through
+  relationships, built by a GTM consultant with a background in research and
+  B2B content. In a live deployment for a DACH data quality consultancy, the
+  engine narrowed 1,610 job postings to 48 qualified leads in its first run and
+  found 68 matching decision-makers from 8 searches.
+
+# ---- Job alerts: B2B companies hiring for content, marketing or GTM roles ----
+# A company hiring for these roles needs what BrownBaconX offers: a consulting lead,
+# and possibly a role for Priyansh. Both count as leads.
+listening:
+  job_sources: [ats_search, remote_boards]    # company job boards + LinkedIn jobs via Google; remote boards
+  job_markets: [India, Bengaluru, "United Kingdom", London, Singapore, "United States", Remote]
+  job_keywords:                               # one Google search per role per job site
+    - Head of Content
+    - Content Marketing Manager
+    - Content Lead
+    - Head of Marketing
+    - B2B Marketing Manager
+    - Growth Marketer
+    - GTM Engineer
+    - Product Marketing Manager
+  job_title_must_contain: [content, marketing, growth, gtm, go-to-market, demand gen, brand, communications]
+  job_exclude_keywords: [intern, internship, trainee, fresher, graduate, sales executive, telecaller,
+                         real estate, insurance agent, retail store, social media intern,
+                         designer, design lead]
+  job_agency_names: [staffing, recruitment, recruiter, placement, manpower, talent solutions, hr solutions]
+  job_exclude_companies: []
+
+job_alerts:
+  lookback_days: 4                            # run twice a week (e.g. Monday and Thursday)
+  relevance: >-
+    true if a B2B company (software, SaaS, fintech, crypto, AI, IT services, B2B services or a B2B
+    agency) is hiring for a content, marketing, growth, product marketing or GTM role. False for
+    B2C companies (consumer apps, retail, consumer brands, e-commerce), sales-only roles, internships,
+    and staffing or recruitment agencies hiring on behalf of others.
+  digest_max_priority: 2
+  exclude:                                    # hard filters: never sent
+    business_model: [b2c]
+    employer_type: [agency]
+  priority_rules:                             # first match wins
+    - {business_model: [b2b, both], role_type: [lead], priority: 1}
+    - {business_model: [b2b, both], priority: 2}
+    - {business_model: [unknown], role_type: [lead], priority: 2}
+    - {business_model: [unknown], priority: 3}
+
+people_finder:
+  weekly_target: 50
+  max_searches_per_run: 8          # ~8 matches per search
+  search_cooldown_days: 30
+  from_job_alerts: false
+  max_company_searches: 0
+  titles:
+    - Founder
+    - Co-Founder
+    - Managing Partner
+    - Managing Director
+    - CEO
+    - Head of Business Development
+    - Head of Sales
+    - Head of Growth
+  locations:
+    - Gurugram
+    - Bengaluru
+    - Mumbai
+    - London
+    - Singapore
+    - Berlin
+    - New York
+  industries:                      # short words people use in their headlines
+    - IT consulting
+    - IT services
+    - SAP consulting
+    - data consulting
+    - Salesforce partner
+    - HubSpot partner
+    - managed services
+    - boutique consultancy
+    - B2B marketing agency
+
+digest:
+  send_email: false           # the Google Sheet replaces the emails; --dry-run still saves a preview
+  email_to: ["priyansh@haiminternational.co"]
+  max_items: 50
+
+contacts:
+  default_roles:               # who to look for at a ticked lead, best first (a "Contact role" in the sheet goes first)
+    - Founder
+    - Co-Founder
+    - CEO
+    - Head of Marketing
+    - Head of Growth
+    - Head of Sales
+  max_role_searches: 3         # LinkedIn searches per lead before giving up
+  email_providers:             # tried in this order; per-client monthly budgets (all clients together = the free tiers)
+    - {name: pattern, monthly_limit: 150}    # MillionVerifier budget: shared by "guess", the contacts command and the enrich crawler
+    - {name: apollo, monthly_limit: 0}    # off: paid tool; set above 0 only for an approved one-off lookup
+    - {name: prospeo, monthly_limit: 0}    # off: paid tool; set above 0 only for an approved one-off lookup
+    - {name: hunter, monthly_limit: 0}    # off: paid tool; set above 0 only for an approved one-off lookup
+    - {name: guess, monthly_limit: 150}      # our own finder: common formats, up to 3 checks (same budget)
+  warn_remaining: 20           # flag a provider when this few credits are left
+
+sheets:
+  spreadsheet_id: "1ti32bHPpORUK0FeB2GXknwzkyRj2ZU18he-zAmuYGpM"
+  requests_tab: Requests       # filled by content-suggester; read to create request leads
+  worksheet: Leads
+  hide_columns: [Find contact, Lead type, Email source]   # deleted from the Leads tab; the engine won't add them back
+  people_tab: People
+
+# ---- Email outreach (outreach-draft on Monday, outreach every 30 minutes from cron) ----
+# Sends from the Gmail in .env: BACON_EMAIL_ADDRESS and BACON_EMAIL_APP_PASSWORD
+outreach:
+  console_drafts: false            # the automatic sender writes its own emails: "Write email" on the lead
+  sender_name: Priyansh Saxena
+  signature: "Priyansh Saxena | GTM Systems for B2B and B2C"
+  offer_line: >
+    I set up and run a GTM system for you: every week you get companies showing a buying
+    signal (hiring for the problem you solve, or asking for help in public), the right person
+    to contact with their email, and content ideas from what your market is discussing.
+    You approve; the system does the rest.
+  proof_points:                      # the only facts drafts may use: edit freely
+    - "Built a signal-based prospecting engine for a European data quality consultancy: its first run narrowed 1,610 job postings to 48 qualified leads and found 68 matching decision-makers"
+    - "From its first 30 leads: 4 replies (13%) and 2 sales calls"
+    - "5 years running content and social media for crypto and fintech brands with global audiences"
+    - "Grew Neemo Finance's X account from 0 to 15K+ followers in eight months"
+    - "Ran a newsletter of about 6K subscribers and a community of about 15K members at ClayStack"
+  voice_sample: |
+    Hello Team OCDS,
+
+    I heard you're looking for a Social Media Executive, and I wanted to apply. My CV is attached.
+
+    I've spent five years running social media and content for crypto and fintech brands with global audiences, including the US:
+
+    - At Neemo Finance, I grew the X account from 0 to 15K+ followers in eight months, planning and publishing everything from a content calendar.
+    - At ClayStack, I ran three X accounts, a newsletter of about 6K subscribers, and a community of about 15K members on Discord and Telegram.
+    - I've tracked performance with Google Analytics and tested dozens of headline, email and landing page variants to learn what audiences respond to.
+
+    I'm based in New Delhi and used to working with international clients across time zones, including US hours.
+
+    Thanks for your time. I'd be glad to talk.
+  avoid_phrases: ["I hope this email finds you well", "just checking in", "touching base", "circling back",
+                  "game-changer", "revolutionize", "synergy", "quick question"]
+  daily_limit: 2                     # first emails + follow-ups per day
+  min_gap_minutes: 90
+  send_hours: [10, 17]               # recipient's local time, Monday to Friday
+  sender_timezone: Asia/Kolkata
+  default_timezone: Asia/Kolkata     # when a lead's country is unknown
+  follow_up_after_days: 4            # working days
+  send_to_risky: false               # verified emails only
+  outreach_tab: Outreach

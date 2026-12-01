@@ -43,7 +43,8 @@ PARSE_PROMPT = """
                 Never add people who are not in the results.
 
                 is_match: true only if the person's CURRENT title matches one of the target roles or a close
-                equivalent (including German titles), and they don't work for a staffing or recruitment agency.
+                equivalent (including local-language titles), and they don't work for a staffing or recruitment agency.
+                Seniority: {seniority}
                 If the snippet doesn't show the person's current title, is_match must be false.
                 If these results are for a specific company, is_match must also be false when the
                 snippet shows the person works at a different company.
@@ -61,41 +62,61 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 #--------------------------------------------------------------#
 
-def _build_queries(cfg, conn, client_id) -> list[tuple[str, int, str | None]]:
+# The regions to search, each with its own titles (people_finder.regions), or one region from the
+# old flat people_finder.titles + locations
+def _regions(pf) -> list[dict]:
+    regions = pf.get("regions") or {}
+    if regions:
+        return [{"name": name, "countries": [c.upper() for c in r.get("countries", [])],
+                 "locations": r.get("locations", []), "titles": r.get("titles", []),
+                 "industries": r.get("industries")} for name, r in regions.items()]
+    return [{"name": "all", "countries": [], "locations": pf.get("locations", []), "titles": pf.get("titles", [])}]
+
+def _all_titles(pf) -> list[str]:
+    return list(dict.fromkeys(t for r in _regions(pf) for t in r["titles"]))
+
+# Searches to run: (query, priority, company or None, the titles that count as a match)
+def _build_queries(cfg, conn, client_id) -> list[tuple[str, int, str | None, list[str]]]:
     pf = cfg.people_finder
-    titles = pf["titles"]
+    regions = _regions(pf)
+    all_titles = _all_titles(pf)
     company_queries = []
     region_queries = []
-#--------------------------------------------------------------#
     # 0. Every target title at the watchlist companies, hiring or not (never cut by the caps below)
     watchlist_queries = []
     for company in (getattr(getattr(cfg, "listening", None), "watchlist", None) or []):
-        for title in titles:
-            watchlist_queries.append((f'{title} at {company}', 1, company))
+        for title in all_titles:
+            watchlist_queries.append((f'{title} at {company}', 1, company, all_titles))
     #--------------------------------------------------------------#
 
-    # 1. Target titles at companies from recent job alerts (only the employer types we care about most)
+    # 1. Target titles at companies from recent job alerts (only the employer types we care about most),
+    #    using the titles of the company's region
     if pf.get("from_job_alerts", True):
         since = (_now() - timedelta(days=14)).isoformat()
         employer_types = pf.get("company_employer_types", ["manufacturer_supplier"])
         placeholders = ", ".join("?" for _ in employer_types)
         companies = conn.execute(
-            "SELECT DISTINCT company_name FROM job_postings WHERE client_id = ? "
+            "SELECT DISTINCT company_name, country FROM job_postings WHERE client_id = ? "
             f"AND is_relevant = 1 AND employer_type IN ({placeholders}) AND created_at >= ? "
             "AND company_name IS NOT NULL",
             (client_id, *employer_types, since),
         ).fetchall()
         for row in companies:
-            for title in titles[:COMPANY_TITLES]:
-                company_queries.append((f'{title} at {row["company_name"]}', 1, row["company_name"]))
+            country = (row["country"] or "").upper()
+            region = next((r for r in regions if not r["countries"] or country in r["countries"]), None)
+            if not region:
+                continue                                # a market this client doesn't search for people in
+            for title in region["titles"][:COMPANY_TITLES]:
+                company_queries.append((f'{title} at {row["company_name"]}', 1, row["company_name"], region["titles"]))
     #--------------------------------------------------------------#
 
-    # 2. Titles × locations × industries: broader reach, still on target
-    industries = pf.get("industries") or [""]
-    for title in titles:
-        for location in pf.get("locations", []):
-            for industry in industries:
-                region_queries.append((f'{title} {location} {industry}'.strip(), 2, None))
+    # 2. Each region's titles × its locations × industries: broader reach, still on target
+    for region in regions:
+        industries = region.get("industries") or pf.get("industries") or [""]   # a region's own words first
+        for title in region["titles"]:
+            for location in region["locations"]:
+                for industry in industries:
+                    region_queries.append((f'{title} {location} {industry}'.strip(), 2, None, region["titles"]))
     #--------------------------------------------------------------#
 
     # Skip searches that ran recently, so each week brings new people
@@ -114,6 +135,11 @@ def _build_queries(cfg, conn, client_id) -> list[tuple[str, int, str | None]]:
     company_queries = company_queries[: pf.get("max_company_searches", 10)]
     others = (company_queries + region_queries)[: pf.get("max_searches_per_run", 30)]
     return watchlist_queries + others
+
+# Titles below the level the client wants (people_finder.exclude_title_words), e.g. "Supply Chain Analyst"
+def _too_junior(title: str | None, words: list[str]) -> bool:
+    low = (title or "").lower()
+    return any(w.lower() in low for w in words)
 #--------------------------------------------------------------#
 
 def find_people(client: str) -> None:
@@ -126,7 +152,9 @@ def find_people(client: str) -> None:
     print(f"[{client}] running {len(queries)} searches")
 
     new = 0
-    for i, (query, priority, company) in enumerate(queries, start=1):
+    seniority = " ".join((pf.get("seniority_rule") or "Any seniority.").split())
+    junior_words = pf.get("exclude_title_words") or []
+    for i, (query, priority, company, titles) in enumerate(queries, start=1):
         try:
             results = xray_search.search(query)
         except Exception as e:
@@ -162,7 +190,8 @@ def find_people(client: str) -> None:
             batch = fresh[start:start + BATCH_SIZE]
             prompt = PARSE_PROMPT.format(
                 display_name=cfg.display_name,
-                titles=", ".join(pf["titles"]),
+                titles=", ".join(titles),
+                seniority=seniority,
                 positioning=cfg.positioning.strip(),
                 company_context=company_context,
                 results="\n".join(
@@ -180,6 +209,8 @@ def find_people(client: str) -> None:
             for p in parsed.people:
                 url = normalize_linkedin_url(p.url)
                 if not p.is_match or url not in fresh_urls:   # ignore anything not in the actual results
+                    continue
+                if _too_junior(p.title, junior_words):        # below the level the client wants
                     continue
                 matched += 1
                 cur = conn.execute(

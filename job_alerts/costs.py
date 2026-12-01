@@ -14,13 +14,12 @@
 
 # Imports libraries
 import os
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from job_alerts.core.config import load_config
-from job_alerts.core.db import ROOT, get_conn, get_client_id
+from job_alerts.core.db import ROOT, DBError, get_conn, get_client_id, get_suggester_conn
+from job_alerts.core import sheets
 from job_alerts.core.sheets import open_worksheet
-from job_alerts.hiring_leads import _suggester_db
 #--------------------------------------------------------------#
 
 # Global variables
@@ -79,8 +78,8 @@ def _gather(client: str, conn, client_id: int, usd_inr: float):
             stage = COMMAND_STAGE.get(task or "")
             if stage and _ts(at):
                 spend[stage].append((_ts(at), (cost or 0) * usd_inr))
-    except sqlite3.OperationalError:
-        pass                                           # api_calls not created yet (migration 010)
+    except DBError:
+        conn.rollback()                                # api_calls not created yet (migration 010)
 
     queries = {
         "postings_collected": "SELECT created_at FROM job_postings WHERE client_id = ?",
@@ -100,10 +99,9 @@ def _gather(client: str, conn, client_id: int, usd_inr: float):
             credits.append((_ts(at), provider, n))
 
     # Content-suggester (posts, requests), read-only
-    path = _suggester_db()
-    content_found = path.exists()
+    src = get_suggester_conn()
+    content_found = src is not None
     if content_found:
-        src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
             row = src.execute("SELECT id FROM clients WHERE name = ?", (client,)).fetchone()
             if row:
@@ -115,8 +113,8 @@ def _gather(client: str, conn, client_id: int, usd_inr: float):
                     for cost, at in src.execute("SELECT cost_usd, created_at FROM api_calls WHERE client_id = ?", (cid,)):
                         if _ts(at):
                             spend["content"].append((_ts(at), (cost or 0) * usd_inr))
-                except sqlite3.OperationalError:
-                    pass                               # api_calls not created yet (before the next content run)
+                except DBError:
+                    src.rollback()                     # api_calls not created yet (before the next content run)
                 volume["posts_collected"] = [t for (at,) in src.execute(
                     "SELECT first_seen_at FROM items WHERE client_id = ?", (cid,)) if (t := _ts(at))]
                 volume["threads_suggested"] = [t for (at,) in src.execute(
@@ -134,9 +132,8 @@ def write_costs(client: str) -> None:
     cfg = load_config(client)
     sheets_cfg = getattr(cfg, "sheets", None) or {}
     if not sheets_cfg.get("spreadsheet_id"):
-        print(f"[{client}] no sheets.spreadsheet_id in config, skipping costs")
-        return
-    if sheets_cfg.get("enabled", True) is False:       # the console shows costs instead
+        return                                       # no sheet (the normal case now)
+    if not sheets.is_on(cfg):                          # sheets are off: the console shows costs
         return
     usd_inr, eur_inr = _fx()
     conn = get_conn()
